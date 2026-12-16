@@ -157,6 +157,8 @@ const resources = {
         technicalDetails: 'Detalhes técnicos',
         workingDirectory: 'Pasta inicial',
         archiveRoot: 'Pasta principal',
+        rootCompatibility:
+          'O jogo inicia na raiz do ZIP. Versões antigas do Desktop podem falhar na instalação. Para atendê-las, coloque o jogo inteiro em uma subpasta e selecione o executável dentro dela.',
         launchArguments: 'Parâmetros de inicialização',
         environment: 'Configurações de ambiente',
         none: 'Nenhum',
@@ -556,6 +558,8 @@ const resources = {
         technicalDetails: 'Technical details',
         workingDirectory: 'Starting folder',
         archiveRoot: 'Main folder',
+        rootCompatibility:
+          'The game starts at the ZIP root. Older Desktop versions may fail to install it. To support them, place the entire game in a subfolder and select the executable inside it.',
         launchArguments: 'Launch parameters',
         environment: 'Environment settings',
         none: 'None',

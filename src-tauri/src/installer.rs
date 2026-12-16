@@ -124,6 +124,7 @@ pub struct InstallManifest {
     pub entrypoint: String,
     #[serde(default)]
     pub launch_arguments: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub working_directory: Option<String>,
     #[serde(default)]
     pub executables: Vec<String>,
@@ -138,6 +139,7 @@ pub struct DownloadAuthorization {
     pub expires_at: String,
     pub total_size_bytes: String,
     pub sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub etag: Option<String>,
 }
 
@@ -1862,6 +1864,20 @@ mod tests {
                 etag: None,
             },
         }
+    }
+
+    #[test]
+    fn install_plan_omits_absent_fields_when_sent_to_the_webview() {
+        let mut plan = test_plan("game.exe", 1);
+        let root = serde_json::to_value(&plan).unwrap();
+        assert!(root["manifest"].get("working_directory").is_none());
+        assert!(root["download"].get("etag").is_none());
+
+        plan.manifest.working_directory = Some("bin".into());
+        plan.download.etag = Some("build-1".into());
+        let nested = serde_json::to_value(&plan).unwrap();
+        assert_eq!(nested["manifest"]["working_directory"], "bin");
+        assert_eq!(nested["download"]["etag"], "build-1");
     }
 
     fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {

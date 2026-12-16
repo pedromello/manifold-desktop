@@ -600,6 +600,9 @@ function ReleaseArtifactWizard({
                   ))}
                 </select>
               </label>
+              {!manifest.workingDirectory && (
+                <p role="note">{t('publisher.rootCompatibility')}</p>
+              )}
               <details className="technical-details">
                 <summary>{t('publisher.technicalDetails')}</summary>
                 <dl className="manifest-review">
