@@ -65,7 +65,7 @@ function adapter(): PublisherAdapter {
       compressedSizeBytes: '1024',
       installedSizeBytes: '4096',
       sha256: 'a'.repeat(64),
-      executables: ['bin/game.exe', 'bin/crash-handler.exe'],
+      executables: ['bin/game.exe', 'bin/crash-handler.exe', 'root.exe'],
       suggestedEntrypoint: 'bin/game.exe',
       suggestedWorkingDirectory: 'bin',
     }),
@@ -194,6 +194,12 @@ it('runs the readable draft, file, preflight, manifest and publication stages', 
   expect(
     screen.getByRole('option', { name: 'bin/game.exe' }),
   ).toBeInTheDocument();
+  const selector = screen.getByRole('combobox');
+  expect(screen.queryByText(/Older Desktop versions/)).toBeNull();
+  fireEvent.change(selector, { target: { value: 'root.exe' } });
+  expect(screen.getByText(/Older Desktop versions/)).toBeInTheDocument();
+  fireEvent.change(selector, { target: { value: 'bin/game.exe' } });
+  expect(screen.queryByText(/Older Desktop versions/)).toBeNull();
   const technicalDetails = screen.getByText('Technical details');
   expect(technicalDetails).toBeInTheDocument();
   fireEvent.click(technicalDetails);
