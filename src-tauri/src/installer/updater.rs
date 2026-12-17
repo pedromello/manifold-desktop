@@ -323,7 +323,7 @@ where
     if url.scheme() != "https" {
         return Err("patch downloads must use HTTPS".into());
     }
-    let client = reqwest::Client::builder()
+    let client = crate::http_builder()?
         .connect_timeout(Duration::from_secs(30))
         .read_timeout(Duration::from_secs(60))
         .build()

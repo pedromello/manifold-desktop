@@ -444,9 +444,14 @@ fn validate_plan(plan: &DistributionPlan) -> Result<(), String> {
 }
 
 fn app_data_directory(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
+    let root = app
+        .path()
         .app_data_dir()
-        .map_err(|error| format!("could not resolve application data directory: {error}"))
+        .map_err(|error| format!("could not resolve application data directory: {error}"))?;
+    Ok(match crate::environment_scope()? {
+        Some(scope) => root.join(scope),
+        None => root,
+    })
 }
 
 fn read_json_or_default<T>(path: &Path) -> Result<T, String>
@@ -1052,7 +1057,7 @@ async fn download_artifact(
         .await
         .map_err(|error| format!("could not create download directory: {error}"))?;
     let part_path = partial_download_path(app, &plan.download.artifact_id)?;
-    let client = reqwest::Client::builder()
+    let client = crate::http_builder()?
         .connect_timeout(Duration::from_secs(30))
         .read_timeout(Duration::from_secs(60))
         .build()

@@ -51,7 +51,12 @@ impl ApiState {
 }
 
 fn session_credential() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(CREDENTIAL_SERVICE, CREDENTIAL_USER)
+    let scope = environment_scope()?;
+    let service = match scope {
+        None => CREDENTIAL_SERVICE.to_owned(),
+        Some(scope) => format!("{CREDENTIAL_SERVICE}.{scope}"),
+    };
+    keyring::Entry::new(&service, CREDENTIAL_USER)
         .map_err(|error| format!("could not access the system credential store: {error}"))
 }
 
@@ -72,18 +77,30 @@ fn delete_session_token() {
 }
 
 fn build_api_client() -> Result<Client, String> {
+    let base = configured_base()?;
     let cookie_jar = Arc::new(reqwest::cookie::Jar::default());
     if let Some(token) = load_session_token() {
         cookie_jar.add_cookie_str(
-            &format!("session_id={token}; Path=/; Secure; HttpOnly"),
-            &url::Url::parse(PRODUCTION_API_ORIGIN)
-                .map_err(|error| format!("invalid production API origin: {error}"))?,
+            &format!(
+                "session_id={token}; Path=/; HttpOnly{}",
+                if base.scheme() == "https" {
+                    "; Secure"
+                } else {
+                    ""
+                }
+            ),
+            &base,
         );
     }
-    Client::builder()
+    let builder = http_builder()?;
+    let builder = if app_environment() == "production" {
+        builder
+    } else {
+        builder.redirect(reqwest::redirect::Policy::none())
+    };
+    builder
         .cookie_provider(cookie_jar)
         .timeout(Duration::from_secs(15))
-        .cookie_store(true)
         .user_agent(concat!("Manifold-Desktop/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|error| format!("failed to initialize the Manifold API client: {error}"))
@@ -472,15 +489,80 @@ fn api_base_url(environment: &str, staging_origin: Option<&str>) -> Result<url::
     if environment != "development" && origin.scheme() != "https" {
         return Err(format!("{environment} API origin must use HTTPS"));
     }
+    if origin.host().is_none()
+        || !origin.username().is_empty()
+        || origin.password().is_some()
+        || origin.path() != "/"
+        || origin.query().is_some()
+        || origin.fragment().is_some()
+    {
+        return Err(
+            "expected a bare API origin without credentials, path, query or fragment".into(),
+        );
+    }
+    if environment == "staging"
+        && matches!(
+            origin.host_str().unwrap_or("").trim_end_matches('.'),
+            "manifoldpowered.com" | "www.manifoldpowered.com"
+        )
+    {
+        return Err("staging cannot use the production host".into());
+    }
     origin
         .join(&format!("{API_PATH}/"))
         .map_err(|error| format!("invalid API URL: {error}"))
 }
 
-fn production_api_url(path: &str) -> Result<url::Url, String> {
-    api_base_url("production", None)?
-        .join(path)
-        .map_err(|error| format!("invalid API URL: {error}"))
+fn app_environment() -> &'static str {
+    option_env!("VITE_APP_ENV").unwrap_or("production")
+}
+
+fn configured_base() -> Result<url::Url, String> {
+    api_base_url(
+        app_environment(),
+        std::env::var("MANIFOLD_API_BASE_URL").ok().as_deref(),
+    )
+}
+
+fn environment_scope() -> Result<Option<String>, String> {
+    Ok(scope_for(app_environment(), &configured_base()?))
+}
+
+fn scope_for(environment: &str, base: &url::Url) -> Option<String> {
+    if environment == "production" {
+        None
+    } else {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(base.as_str().as_bytes());
+        let hash = format!("{digest:x}");
+        Some(format!("{environment}-{hash:.16}"))
+    }
+}
+
+fn http_builder() -> Result<reqwest::ClientBuilder, String> {
+    let builder = Client::builder();
+    #[cfg(debug_assertions)]
+    if app_environment() == "staging" {
+        if let Some(path) = std::env::var_os("MANIFOLD_STAGING_CA_PEM") {
+            let pem = std::fs::read(path).map_err(|_| "could not read staging CA")?;
+            let ca = reqwest::Certificate::from_pem(&pem).map_err(|_| "invalid staging CA")?;
+            return Ok(builder.tls_certs_merge([ca]));
+        }
+    }
+    Ok(builder)
+}
+
+fn api_url(path: &str) -> Result<url::Url, String> {
+    let base = configured_base()?;
+    let url = base.join(path).map_err(|_| "invalid API URL")?;
+    if url.origin() != base.origin()
+        || !url.path().starts_with(base.path())
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("API request must stay within the configured API root".into());
+    }
+    Ok(url)
 }
 
 fn store_games_url(query: Option<&str>) -> Result<url::Url, String> {
@@ -488,7 +570,7 @@ fn store_games_url(query: Option<&str>) -> Result<url::Url, String> {
     if query.is_some_and(|query| query.chars().count() > 80) {
         return Err("store search must contain at most 80 characters".into());
     }
-    let mut url = production_api_url("games")?;
+    let mut url = api_url("games")?;
     {
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair("limit", &STORE_PAGE_SIZE.to_string());
@@ -542,7 +624,7 @@ impl StoreExternalOffer {
 }
 
 fn install_manifest_url(release_id: &str, artifact_id: &str) -> Result<url::Url, String> {
-    let mut url = production_api_url(&format!("releases/{release_id}/manifest"))?;
+    let mut url = api_url(&format!("releases/{release_id}/manifest"))?;
     url.query_pairs_mut()
         .append_pair("schema_version", "1")
         .append_pair("artifact_id", artifact_id);
@@ -611,8 +693,8 @@ async fn send(_client: &Client, request: reqwest::RequestBuilder) -> Result<Resp
 }
 
 #[tauri::command]
-fn application_info(environment: String) -> Result<ApplicationInfo, String> {
-    validated_application_info(environment)
+fn application_info() -> Result<ApplicationInfo, String> {
+    validated_application_info(app_environment().to_owned())
 }
 
 #[tauri::command]
@@ -631,7 +713,7 @@ async fn list_store_games(
 #[tauri::command]
 async fn current_user(state: tauri::State<'_, ApiState>) -> Result<Option<AuthUser>, String> {
     let client = state.client()?;
-    let response = send(&client, client.get(production_api_url("user")?)).await?;
+    let response = send(&client, client.get(api_url("user")?)).await?;
     if matches!(
         response.status(),
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
@@ -654,7 +736,7 @@ async fn request_otp(
     let response = send(
         &client,
         client
-            .post(production_api_url("otp")?)
+            .post(api_url("otp")?)
             .json(&serde_json::json!({ "login": login })),
     )
     .await?;
@@ -678,7 +760,7 @@ async fn verify_otp(
     let response = send(
         &client,
         client
-            .post(production_api_url("otp/sessions")?)
+            .post(api_url("otp/sessions")?)
             .json(&serde_json::json!({
                 "login": login.trim(),
                 "code": code,
@@ -687,7 +769,7 @@ async fn verify_otp(
     .await?;
     let session: SessionApiResponse = api_json(response).await?;
     save_session_token(&session.token)?;
-    let response = send(&client, client.get(production_api_url("user")?)).await?;
+    let response = send(&client, client.get(api_url("user")?)).await?;
     api_json(response).await
 }
 
@@ -711,13 +793,11 @@ async fn create_account(
     let client = state.client()?;
     let response = send(
         &client,
-        client
-            .post(production_api_url("users")?)
-            .json(&serde_json::json!({
-                "username": username,
-                "email": email,
-                "password": null,
-            })),
+        client.post(api_url("users")?).json(&serde_json::json!({
+            "username": username,
+            "email": email,
+            "password": null,
+        })),
     )
     .await?;
     let _: serde_json::Value = api_json(response).await?;
@@ -731,7 +811,7 @@ async fn create_account(
 #[tauri::command]
 async fn logout(state: tauri::State<'_, ApiState>) -> Result<(), String> {
     let client = state.client()?;
-    let response = send(&client, client.delete(production_api_url("sessions")?)).await?;
+    let response = send(&client, client.delete(api_url("sessions")?)).await?;
     if !matches!(
         response.status(),
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
@@ -749,11 +829,11 @@ async fn list_library(state: tauri::State<'_, ApiState>) -> Result<LibraryCatalo
     let stores_url = format!("public/stores?limit={LIBRARY_PAGE_SIZE}");
 
     let library: LibraryApiResponse =
-        api_json(send(&client, client.get(production_api_url(&library_url)?)).await?).await?;
+        api_json(send(&client, client.get(api_url(&library_url)?)).await?).await?;
     let purchases: PurchasesApiResponse =
-        api_json(send(&client, client.get(production_api_url(&purchases_url)?)).await?).await?;
+        api_json(send(&client, client.get(api_url(&purchases_url)?)).await?).await?;
     let stores: StoresApiResponse =
-        api_json(send(&client, client.get(production_api_url(&stores_url)?)).await?).await?;
+        api_json(send(&client, client.get(api_url(&stores_url)?)).await?).await?;
 
     let store_by_id: HashMap<String, OutletApi> = stores
         .stores
@@ -860,7 +940,7 @@ async fn latest_compatible_release(
     installer::validate_game_slug(game_slug).map_err(DistributionError::invalid_request)?;
     let (platform, architecture) =
         distribution_target().map_err(DistributionError::service_unavailable)?;
-    let mut release_url = production_api_url(&format!("games/{game_slug}/releases/latest"))
+    let mut release_url = api_url(&format!("games/{game_slug}/releases/latest"))
         .map_err(DistributionError::service_unavailable)?;
     release_url
         .query_pairs_mut()
@@ -900,7 +980,7 @@ async fn resolve_install_plan(
             .map_err(DistributionError::service_unavailable)?,
     )
     .await?;
-    let download_url = production_api_url(&format!("artifacts/{}/download", release.artifact_id))
+    let download_url = api_url(&format!("artifacts/{}/download", release.artifact_id))
         .map_err(DistributionError::service_unavailable)?;
     let download: installer::DownloadAuthorization = distribution_api_json(
         send(&client, client.post(download_url))
@@ -940,7 +1020,7 @@ fn update_plan_url(
     validate_api_identifier(source_release_id)?;
     let (platform, architecture) =
         distribution_target().map_err(DistributionError::service_unavailable)?;
-    let mut url = production_api_url(&format!("games/{game_slug}/updates/latest"))
+    let mut url = api_url(&format!("games/{game_slug}/updates/latest"))
         .map_err(DistributionError::service_unavailable)?;
     url.query_pairs_mut()
         .append_pair("source_release_id", source_release_id)
@@ -1103,7 +1183,7 @@ async fn prepare_update_plan(
     )
     .await?;
     let patch_downloads = if let installer::UpdatePlan::Patch { patch, .. } = &update {
-        let url = production_api_url(&format!("patches/{}/download", patch.id))
+        let url = api_url(&format!("patches/{}/download", patch.id))
             .map_err(DistributionError::service_unavailable)?;
         Some(
             distribution_api_json(
@@ -1126,7 +1206,7 @@ async fn prepare_update_plan(
             ..
         } => fallback_artifact_id,
     };
-    let fallback_url = production_api_url(&format!("artifacts/{fallback_artifact_id}/download"))
+    let fallback_url = api_url(&format!("artifacts/{fallback_artifact_id}/download"))
         .map_err(DistributionError::service_unavailable)?;
     let fallback_download = distribution_api_json(
         send(&client, client.post(fallback_url))
@@ -1245,10 +1325,21 @@ mod tests {
     }
 
     #[test]
+    fn staging_credentials_and_installations_are_scoped_to_the_origin() {
+        let prod = api_base_url("production", Some("https://staging.example.test")).unwrap();
+        assert_eq!(prod.as_str(), "https://manifoldpowered.com/api/v1/");
+        assert!(scope_for("production", &prod).is_none());
+        let a = api_base_url("staging", Some("https://localhost:44328")).unwrap();
+        let b = api_base_url("staging", Some("https://localhost:44329")).unwrap();
+        assert_ne!(scope_for("staging", &a), scope_for("staging", &b));
+        assert!(scope_for("staging", &a).unwrap().starts_with("staging-"));
+    }
+
+    #[test]
     fn builds_a_safe_store_catalog_url() {
         assert_eq!(
             store_games_url(Some("  cozy games  ")).unwrap().as_str(),
-            "https://manifoldpowered.com/api/v1/games?limit=12&q=cozy+games"
+            format!("{}games?limit=12&q=cozy+games", configured_base().unwrap())
         );
         assert!(store_games_url(Some(&"x".repeat(81))).is_err());
     }
@@ -1259,8 +1350,28 @@ mod tests {
             install_manifest_url("release-1", "artifact-1")
                 .unwrap()
                 .as_str(),
-            "https://manifoldpowered.com/api/v1/releases/release-1/manifest?schema_version=1&artifact_id=artifact-1"
+            format!(
+                "{}releases/release-1/manifest?schema_version=1&artifact_id=artifact-1",
+                configured_base().unwrap()
+            )
         );
+    }
+
+    #[test]
+    fn rejects_unsafe_staging_origins_and_cross_origin_requests() {
+        for origin in [
+            "https://user:pass@example.test",
+            "https://example.test/api",
+            "https://example.test?foo",
+            "https://example.test/#fragment",
+            PRODUCTION_API_ORIGIN,
+            "https://www.manifoldpowered.com",
+        ] {
+            assert!(api_base_url("staging", Some(origin)).is_err());
+        }
+        for path in ["//other.test/user", "https://other.test", "../outside"] {
+            assert!(api_url(path).is_err());
+        }
     }
 
     #[test]

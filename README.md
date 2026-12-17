@@ -26,7 +26,21 @@ MANIFOLD_API_BASE_URL=https://staging.example.com VITE_APP_ENV=staging npm run t
 VITE_APP_ENV=production npm run tauri build
 ```
 
-Only `development`, `staging`, and `production` are accepted. Production uses `https://manifoldpowered.com/api/v1`. Upstream does not define a staging hostname, so staging requires an explicit HTTPS origin in `MANIFOLD_API_BASE_URL`. The environment value is embedded during the frontend build, while Rust owns API-origin validation. Do not put secrets in Vite environment variables.
+Only `development`, `staging`, and `production` are accepted. Production uses `https://manifoldpowered.com/api/v1`. Upstream does not define a staging hostname, so staging requires an explicit HTTPS origin in `MANIFOLD_API_BASE_URL`. Set `VITE_APP_ENV` in the build shell so both Cargo and Vite inherit it. The native build selects the environment. Rust validates the runtime origin before loading the session. Do not put secrets in Vite environment variables.
+
+### Isolated HTTPS staging
+
+Run from the repository root after preparing the pinned sidecar. In PowerShell:
+
+```powershell
+$env:VITE_APP_ENV = "staging"
+$env:MANIFOLD_API_BASE_URL = "https://staging.example.com"
+npm run tauri dev -- --config src-tauri/tauri.staging.conf.json
+```
+
+Replace the example with the bare HTTPS origin. Keep the runtime variable set when starting a compiled staging executable. The API must issue HTTPS download URLs. For a local debug build only, set `MANIFOLD_STAGING_CA_PEM` to the public CA certificate file for the test servers. Never place the private key in this repository. Hostname and certificate checks remain enabled.
+
+The staging config gives the window a distinct title and app identifier. Credentials and default installation folders are scoped by environment and origin. Use the default install folder during smoke tests. Verify OTP login, library ownership, download, the installed file digest and session persistence after restart. Production keeps its original credential key and installation registry.
 
 The vendored [distribution API v1 contract](src/contracts/desktop-v1.ts) and [incremental-update implementation guide](docs/incremental-game-updates.md) is synchronized from the website repository; see the [contract policy and provenance](docs/desktop-api-contract.md). Network calls, the native session cookie jar, downloads, installation, filesystem mutation, and process launching are implemented only as narrow Rust commands.
 
