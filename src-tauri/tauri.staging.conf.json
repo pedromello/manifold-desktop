@@ -1,0 +1,15 @@
+{
+  "identifier": "com.manifoldpowered.desktop.staging",
+  "productName": "Manifold Desktop Staging",
+  "app": {
+    "windows": [
+      {
+        "title": "Manifold Desktop - STAGING",
+        "width": 1100,
+        "height": 720,
+        "minWidth": 760,
+        "minHeight": 520
+      }
+    ]
+  }
+}

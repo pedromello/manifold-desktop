@@ -259,7 +259,7 @@ async fn download_source<R: Runtime>(
     let url = url::Url::parse(&authorization.url)
         .map_err(|_| PublisherError::unavailable("source download URL is invalid"))?;
     if url.scheme() != "https"
-        && !(publisher_environment() == "development"
+        && !(crate::app_environment() == "development"
             && url
                 .host_str()
                 .is_some_and(|host| matches!(host, "localhost" | "127.0.0.1" | "::1")))
@@ -268,7 +268,10 @@ async fn download_source<R: Runtime>(
             "source downloads must use HTTPS",
         ));
     }
-    let response = Client::new()
+    let response = crate::http_builder()
+        .map_err(PublisherError::unavailable)?
+        .build()
+        .map_err(|_| PublisherError::unavailable("could not initialize transfer"))?
         .get(url)
         .send()
         .await
@@ -489,7 +492,7 @@ async fn upload_signed_file<R: Runtime>(
         .len();
     let url = url::Url::parse(&authorization.url)
         .map_err(|_| PublisherError::unavailable("patch upload URL is invalid"))?;
-    if !upload_url_allowed(&url, publisher_environment() == "development") {
+    if !upload_url_allowed(&url, crate::app_environment() == "development") {
         return Err(PublisherError::unavailable("patch uploads must use HTTPS"));
     }
     let headers = required_header_map(&authorization.required_headers, size)?;
@@ -531,7 +534,10 @@ async fn upload_signed_file<R: Runtime>(
             }
         },
     );
-    let result = Client::new()
+    let result = crate::http_builder()
+        .map_err(PublisherError::unavailable)?
+        .build()
+        .map_err(|_| PublisherError::unavailable("could not initialize transfer"))?
         .put(url)
         .headers(headers)
         .body(reqwest::Body::wrap_stream(stream))

@@ -26,7 +26,7 @@ use tokio::{
 };
 
 use crate::{
-    api_base_url,
+    api_url as publisher_api_url,
     debug::{self, DebugEventKind, DebugScope},
     ApiState,
 };
@@ -108,18 +108,6 @@ fn error_for_status(status: StatusCode, message: impl Into<String>) -> Publisher
         status if status.is_server_error() => PublisherError::unavailable(message),
         _ => PublisherError::invalid(message),
     }
-}
-
-fn publisher_environment() -> String {
-    std::env::var("MANIFOLD_APP_ENV").unwrap_or_else(|_| "production".into())
-}
-
-fn publisher_api_url(path: &str) -> Result<url::Url, String> {
-    let environment = publisher_environment();
-    let configured_origin = std::env::var("MANIFOLD_API_BASE_URL").ok();
-    api_base_url(&environment, configured_origin.as_deref())?
-        .join(path)
-        .map_err(|error| format!("invalid API URL: {error}"))
 }
 
 async fn api_get<T: DeserializeOwned>(client: &Client, path: &str) -> Result<T, PublisherError> {
@@ -1200,7 +1188,7 @@ async fn upload_once<R: Runtime>(
     }
     let url = url::Url::parse(&authorization.upload.url)
         .map_err(|_| PublisherError::invalid("upload authorization contains an invalid URL"))?;
-    if !upload_url_allowed(&url, publisher_environment() == "development") {
+    if !upload_url_allowed(&url, crate::app_environment() == "development") {
         return Err(PublisherError::invalid(
             "artifact uploads must use HTTPS outside local development",
         ));
@@ -1245,7 +1233,8 @@ async fn upload_once<R: Runtime>(
         },
     );
 
-    let upload_client = Client::builder()
+    let upload_client = crate::http_builder()
+        .map_err(PublisherError::unavailable)?
         .build()
         .map_err(|_| PublisherError::unavailable("could not initialize uploader"))?;
     let result = upload_client
