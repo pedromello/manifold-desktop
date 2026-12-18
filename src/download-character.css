@@ -1,0 +1,198 @@
+.transfer-track[aria-valuenow] {
+  position: relative;
+  overflow: visible;
+}
+.carrier-window {
+  position: absolute;
+  inset: -12px 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.carrier-position {
+  position: absolute;
+  inset: 0;
+  will-change: transform;
+  transition: transform 175ms linear;
+}
+.carrier {
+  position: absolute;
+  left: -18px;
+  top: 50%;
+  margin-top: -12px;
+  width: 36px;
+  height: 24px;
+}
+.carrier-art {
+  display: block;
+  overflow: visible;
+}
+.carrier :is(.exhaust, .warp) {
+  opacity: 0;
+}
+.carrier .engine {
+  transform-origin: 7px 8px;
+  transform: scaleX(0.45);
+}
+.carrier .tail {
+  transform-origin: 6px 8px;
+}
+.carrier .spoke {
+  transform-origin: 0 0;
+}
+.carrier .feet {
+  transform-origin: 12px 10px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .carrier-window {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .carrier[data-change='up'] {
+    animation: carrier-rise 340ms var(--shell-ease);
+  }
+  .carrier[data-change='down'] {
+    animation: carrier-settle 215ms ease-out;
+  }
+  .carrier[data-change='up']::before {
+    content: '';
+    position: absolute;
+    left: 17px;
+    top: 11px;
+    width: 2px;
+    height: 2px;
+    background: #fff;
+    box-shadow:
+      -15px -8px #ffdaa1,
+      -12px 10px #c69aff,
+      12px -8px #a6fbff,
+      19px 5px #fff,
+      18px -4px #e4c3ff,
+      -20px 3px #78e6ff;
+    opacity: 0;
+    animation: carrier-spark 350ms ease-out;
+  }
+  .carrier-position.is-moving
+    .carrier:is(
+      [data-carrier='parcel'],
+      [data-carrier='horse'],
+      [data-carrier='turtle']
+    )
+    .carrier-art {
+    animation: carrier-bounce var(--stride) steps(3) infinite;
+  }
+  .carrier-position.is-moving .carrier[data-carrier='parcel'] .carrier-art {
+    --lift: -3px;
+  }
+  .carrier-position.is-moving .carrier[data-carrier='horse'] .carrier-art {
+    --lift: -2px;
+  }
+  .carrier-position.is-moving .carrier .feet {
+    animation: carrier-steps var(--stride) steps(4) infinite;
+  }
+  .carrier-position.is-moving .carrier[data-carrier='horse'] .feet {
+    --step: 3px;
+  }
+  .carrier-position.is-moving .carrier .feet.back {
+    animation-delay: calc(var(--stride) * -0.5);
+  }
+  .carrier-position.is-moving .carrier .tail {
+    animation: carrier-tail var(--stride) steps(3) infinite alternate;
+  }
+  .carrier-position.is-moving .carrier .suspension {
+    animation: carrier-bounce var(--stride) steps(2) infinite;
+  }
+  .carrier-position.is-moving .carrier .spoke {
+    animation: carrier-wheel var(--stride) steps(6) infinite;
+  }
+  .carrier-position.is-moving .carrier .engine {
+    animation: carrier-fire calc(var(--stride) * 0.6) steps(3) alternate
+      infinite;
+  }
+  .carrier-position.is-moving .carrier :is(.exhaust, .warp) {
+    animation: carrier-trail var(--stride) steps(6) infinite;
+  }
+  .carrier-position.is-moving .carrier[data-carrier='ufo'] .carrier-art {
+    --lift: -2px;
+    animation: carrier-bounce var(--stride) ease-in-out infinite;
+  }
+  .carrier-position.is-moving .carrier .lights {
+    animation: carrier-lights var(--stride) steps(2) alternate infinite;
+  }
+}
+@keyframes carrier-rise {
+  from {
+    opacity: 0.3;
+    transform: translateX(-5px) scale(0.65);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+  to {
+    transform: none;
+  }
+}
+@keyframes carrier-settle {
+  from {
+    opacity: 0.35;
+    transform: scale(0.93);
+  }
+}
+@keyframes carrier-spark {
+  from {
+    opacity: 1;
+    transform: scale(0.55);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.55);
+  }
+}
+@keyframes carrier-bounce {
+  50% {
+    transform: translateY(var(--lift, -1px));
+  }
+}
+/* Facing right, each foot pushes back on the ground and swings forward in the air. */
+@keyframes carrier-steps {
+  0%,
+  100% {
+    transform: translateX(var(--step, 1px));
+  }
+  50% {
+    transform: translateX(calc(-1 * var(--step, 1px)));
+  }
+  75% {
+    transform: translateY(-2px);
+  }
+}
+@keyframes carrier-tail {
+  to {
+    transform: rotate(19deg);
+  }
+}
+@keyframes carrier-wheel {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes carrier-fire {
+  to {
+    transform: scaleX(1.35);
+  }
+}
+@keyframes carrier-trail {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-13px);
+  }
+}
+@keyframes carrier-lights {
+  to {
+    fill: #ffe27b;
+  }
+}

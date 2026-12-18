@@ -21,7 +21,7 @@ import {
   storePublisherRelease,
   StoredPublisherRelease,
 } from './publishing';
-import { ReleaseDataForm } from './studio';
+import { ReleaseDataForm, StudioArtwork } from './studio';
 
 type ReleaseWizardRouteProps = {
   studios: PublisherStudio[];
@@ -184,38 +184,52 @@ export function ReleaseWizardRoute({
         ← {game.title}
       </Link>
       <header className="page-header">
-        <span className="eyebrow">{t('publisher.eyebrow')}</span>
         <h1 id="publisher-title">{t('publisher.title')}</h1>
-        <p>{t('publisher.intro', { game: game.title })}</p>
       </header>
       {!releaseId ? (
         <>
           <WizardSteps current={0} />
-          <div className="wizard-card">
-            <div className="wizard-heading">
-              <div>
-                <h2>{t('publisher.dataTitle')}</h2>
-                <p>{t('publisher.dataHelp')}</p>
+          <div className="publisher-workspace">
+            <div className="wizard-card">
+              <div className="wizard-heading">
+                <div>
+                  <h2>{t('publisher.dataTitle')}</h2>
+                  <p>{t('publisher.dataHelp')}</p>
+                </div>
               </div>
+              <ReleaseDataForm
+                adapter={adapter}
+                game={game}
+                studioSlug={studioSlug}
+              />
             </div>
-            <ReleaseDataForm
-              adapter={adapter}
-              game={game}
-              studioSlug={studioSlug}
-            />
+            <aside
+              className="release-sidebar"
+              aria-label={t('publisher.releaseSummary')}
+            >
+              <StudioArtwork game={game} />
+              <h2>{game.title}</h2>
+              <span className="sidebar-studio">{studio.name}</span>
+            </aside>
           </div>
         </>
       ) : (
-        <ReleaseArtifactWizard adapter={adapter} releaseId={releaseId} />
+        <ReleaseArtifactWizard
+          game={game}
+          adapter={adapter}
+          releaseId={releaseId}
+        />
       )}
     </section>
   );
 }
 
 function ReleaseArtifactWizard({
+  game,
   adapter,
   releaseId,
 }: {
+  game: PublisherGame;
   adapter: PublisherAdapter;
   releaseId: string;
 }) {
@@ -737,7 +751,9 @@ function ReleaseArtifactWizard({
                         aria-valuemax={100}
                         aria-valuenow={percent}
                       >
-                        <span style={{ width: `${percent}%` }} />
+                        <span
+                          style={{ transform: `scaleX(${percent / 100})` }}
+                        />
                       </div>
                       <div className="upload-meter-row secondary">
                         <span>
@@ -817,7 +833,7 @@ function ReleaseArtifactWizard({
           className="release-sidebar"
           aria-label={t('publisher.releaseSummary')}
         >
-          <span className="sidebar-label">{t('publisher.releaseSummary')}</span>
+          <StudioArtwork game={game} />
           <h2>{stored.gameTitle}</h2>
           <dl>
             <div>

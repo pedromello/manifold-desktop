@@ -1,3 +1,4 @@
+import cartridges from './assets/cartridges.webp';
 import { invoke } from '@tauri-apps/api/core';
 import { FormEvent, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -30,13 +31,13 @@ export function AuthPanel({
   const [resendIn, setResendIn] = useState(0);
 
   useEffect(() => {
-    if (resendIn <= 0) return;
-    const timer = window.setInterval(
+    if (step !== 'code' || resendIn <= 0) return;
+    const timer = window.setTimeout(
       () => setResendIn((value) => Math.max(0, value - 1)),
       1000,
     );
-    return () => window.clearInterval(timer);
-  }, [resendIn]);
+    return () => window.clearTimeout(timer);
+  }, [resendIn, step]);
 
   function changeMode(nextMode: 'signin' | 'signup') {
     setMode(nextMode);
@@ -54,6 +55,7 @@ export function AuthPanel({
     try {
       await invoke('request_otp', { login: login.trim() });
       setStep('code');
+      setCode('');
       setResendIn(30);
     } catch {
       setError(t('auth.sendError'));
@@ -100,9 +102,14 @@ export function AuthPanel({
 
   return (
     <section className="auth-page" aria-labelledby="auth-title">
-      <div className="auth-atmosphere" aria-hidden="true" />
       <div className="auth-panel">
-        <span className="eyebrow">{t('auth.eyebrow')}</span>
+        <img
+          className="auth-cartridges"
+          src={cartridges}
+          width="154"
+          height="70"
+          alt=""
+        />
         <h1 id="auth-title">
           {mode === 'signup'
             ? t('auth.createTitle')
@@ -118,9 +125,15 @@ export function AuthPanel({
               : t('auth.signInIntro')}
         </p>
 
-        <div className="auth-switch" aria-label={t('auth.modeLabel')}>
+        <div
+          className="auth-switch"
+          role="group"
+          aria-label={t('auth.modeLabel')}
+        >
           <button
             className={mode === 'signin' ? 'active' : ''}
+            aria-pressed={mode === 'signin'}
+            disabled={busy}
             onClick={() => changeMode('signin')}
             type="button"
           >
@@ -128,6 +141,8 @@ export function AuthPanel({
           </button>
           <button
             className={mode === 'signup' ? 'active' : ''}
+            aria-pressed={mode === 'signup'}
+            disabled={busy}
             onClick={() => changeMode('signup')}
             type="button"
           >
@@ -136,10 +151,11 @@ export function AuthPanel({
         </div>
 
         {mode === 'signup' ? (
-          <form className="auth-form" onSubmit={createAccount}>
+          <form className="auth-form" key="create" onSubmit={createAccount}>
             <label>
               <span>{t('auth.username')}</span>
               <input
+                readOnly={busy}
                 autoComplete="username"
                 maxLength={30}
                 minLength={3}
@@ -153,6 +169,7 @@ export function AuthPanel({
             <label>
               <span>{t('auth.email')}</span>
               <input
+                readOnly={busy}
                 autoComplete="email"
                 required
                 type="email"
@@ -183,6 +200,7 @@ export function AuthPanel({
             <label>
               <span>{t('auth.emailOrUsername')}</span>
               <input
+                readOnly={busy}
                 autoComplete="username"
                 autoFocus
                 required
@@ -201,10 +219,11 @@ export function AuthPanel({
             <p className="auth-note">{t('auth.noPassword')}</p>
           </form>
         ) : (
-          <form className="auth-form" onSubmit={verifyCode}>
+          <form className="auth-form" key="code" onSubmit={verifyCode}>
             <label>
               <span>{t('auth.code')}</span>
               <input
+                readOnly={busy}
                 aria-describedby="code-help"
                 autoComplete="one-time-code"
                 autoFocus

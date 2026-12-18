@@ -1,10 +1,10 @@
 const MIN_SAMPLE_DURATION_MS = 750;
 const STALLED_SAMPLE_DURATION_MS = 5_000;
-const SMOOTHING_WEIGHT = 0.25;
+const WINDOW_MS = 3000;
+type Reading = { sampledAtMs: number; sampledBytes: number };
 
-export type DownloadMetricState = {
-  sampledAtMs: number;
-  sampledBytes: number;
+export type DownloadMetricState = Reading & {
+  history?: Reading[];
   bytesPerSecond?: number;
 };
 
@@ -62,14 +62,35 @@ export function updateDownloadMetrics(
     );
   }
 
-  const instantaneousRate = (downloadedSinceSample * 1_000) / elapsedMs;
-  const bytesPerSecond = previous.bytesPerSecond
-    ? previous.bytesPerSecond * (1 - SMOOTHING_WEIGHT) +
-      instantaneousRate * SMOOTHING_WEIGHT
-    : instantaneousRate;
+  // Retain only the samples around the trailing three-second window.
+  // At a minimum interval of 750 ms this keeps at most four old readings.
+  const history = [
+    ...(previous.history ?? []),
+    { sampledAtMs: previous.sampledAtMs, sampledBytes: previous.sampledBytes },
+  ];
+  const start = nowMs - WINDOW_MS;
+  while (history.length > 1 && history[1].sampledAtMs <= start) history.shift();
+  const first = history[0];
+  const current = { sampledAtMs: nowMs, sampledBytes: downloadedBytes };
+  const next = history[1] ?? current;
+  const elapsed = Math.min(WINDOW_MS, nowMs - first.sampledAtMs);
+  const fraction =
+    Math.max(0, start - first.sampledAtMs) /
+    (next.sampledAtMs - first.sampledAtMs);
+  const offset =
+    first.sampledBytes + fraction * (next.sampledBytes - first.sampledBytes);
+  const bytesPerSecond = ((downloadedBytes - offset) * 1000) / elapsed;
   return result(
-    { sampledAtMs: nowMs, sampledBytes: downloadedBytes, bytesPerSecond },
+    { ...current, history, bytesPerSecond },
     downloadedBytes,
     totalBytes,
+  );
+}
+
+export function isTransferPhase(phase: string) {
+  return (
+    phase === 'downloading' ||
+    phase === 'downloading_update' ||
+    phase === 'full_fallback'
   );
 }
