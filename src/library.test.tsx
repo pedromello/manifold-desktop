@@ -111,8 +111,9 @@ it('shows owned games with their acquisition outlet', async () => {
     await screen.findByRole('heading', { name: 'Capyvarias' }),
   ).toBeInTheDocument();
   expect(screen.getByText('Acquired via Cozy Outlet')).toBeInTheDocument();
-  expect(screen.getByText('Access confirmed')).toBeInTheDocument();
-  expect(screen.getByText('Signed in as pedro')).toBeInTheDocument();
+  expect(screen.queryByText('Access confirmed')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Install' })).toBeEnabled();
+  expect(screen.getByTitle('Signed in as pedro')).toBeInTheDocument();
   expect(screen.queryByText('pedro@example.com')).not.toBeInTheDocument();
   expect(invoke).toHaveBeenCalledWith('list_library');
 });
@@ -213,6 +214,7 @@ it('shows Playing until the launched game process exits', async () => {
     </MemoryRouter>,
   );
 
+  expect(await screen.findByText('v1.0.0')).toBeInTheDocument();
   fireEvent.click(await screen.findByRole('button', { name: 'Play' }));
   const playingButton = await screen.findByRole('button', { name: 'Playing' });
   expect(playingButton).toBeDisabled();
@@ -618,7 +620,7 @@ it('shows patch size, savings, every update phase, and checks on refresh and int
   ).toBeInTheDocument();
   expect(screen.getByText(/38.1 MB patch · 60% savings/)).toBeInTheDocument();
   const initialChecks = vi.mocked(adapter.resolveUpdate).mock.calls.length;
-  expect(initialChecks).toBeGreaterThan(0);
+  expect(initialChecks).toBe(1);
 
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
   await waitFor(() =>
@@ -659,6 +661,11 @@ it('shows patch size, savings, every update phase, and checks on refresh and int
       });
     });
     expect(screen.getByRole('button', { name: label })).toBeDisabled();
+    expect(screen.getByText('50%')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).toHaveAttribute(
+      'aria-valuenow',
+      '50',
+    );
   }
 });
 
@@ -693,6 +700,17 @@ it('renews patch and signature authorizations once before the native full fallba
           retryable: true,
         };
       }
+      eventListeners.get('installation-progress')?.({
+        payload: {
+          gameSlug: 'capyvarias',
+          title: 'Capyvarias',
+          phase: 'installed',
+          downloadedBytes: 0,
+          totalBytes: 0,
+          version: '2.0.0',
+          error: null,
+        },
+      });
       return {
         ...installedGame,
         version: '2.0.0',
@@ -717,6 +735,14 @@ it('renews patch and signature authorizations once before the native full fallba
   fireEvent.click(await screen.findByRole('button', { name: 'Update' }));
   await waitFor(() => expect(updateAttempts).toBe(2));
   expect(prepareUpdate).toHaveBeenCalledTimes(2);
+  // One initial registry read and one after completion, even when Rust also emits installed.
+  await waitFor(() =>
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(([cmd]) => cmd === 'list_installations'),
+    ).toHaveLength(2),
+  );
   const updateCalls = vi
     .mocked(invoke)
     .mock.calls.filter(([command]) => command === 'update_game');
@@ -736,4 +762,67 @@ it('renews patch and signature authorizations once before the native full fallba
     'capyvarias',
     sourceReleaseId,
   );
+});
+
+it('combines accent-insensitive search, installation filters and sorting locally', async () => {
+  const other = {
+    ...ownedGame,
+    slug: 'orbita',
+    libraryId: 'lib-2',
+    title: 'Órbita',
+    developerName: 'Estúdio Norte',
+    acquiredAt: '2026-11-04T11:00:00Z',
+  };
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === 'list_library')
+      return { games: [ownedGame, other], total: 2 } as never;
+    if (command === 'list_installations') return [installedGame] as never;
+    if (command === 'list_running_games') return [] as never;
+    throw new Error('unavailable');
+  });
+  render(
+    <MemoryRouter>
+      <InstallationProvider>
+        <LibraryPage
+          user={{
+            id: 'user-1',
+            username: 'player',
+            email: 'player@example.test',
+          }}
+          onAuthenticated={vi.fn()}
+          onSessionExpired={vi.fn()}
+        />
+      </InstallationProvider>
+    </MemoryRouter>,
+  );
+  await screen.findByRole('button', { name: 'Play' });
+  const titles = () =>
+    screen.queryAllByRole('heading', { level: 2 }).map((h) => h.textContent);
+  expect(titles()).toEqual(['Órbita', 'Capyvarias']);
+  fireEvent.change(screen.getByLabelText('Sort games'), {
+    target: { value: 'az' },
+  });
+  expect(titles()).toEqual(['Capyvarias', 'Órbita']);
+  const input = screen.getByRole('searchbox');
+  fireEvent.change(input, { target: { value: 'estudio' } });
+  expect(titles()).toEqual(['Órbita']);
+  fireEvent.click(screen.getByRole('button', { name: 'List' }));
+  expect(screen.getByRole('button', { name: 'List' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  expect(input).toHaveValue('estudio');
+  const filter = screen.getByLabelText('Filter by installation');
+  fireEvent.change(filter, { target: { value: 'installed' } });
+  expect(titles()).toEqual([]);
+  fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+  expect(input).toHaveFocus();
+  expect(titles()).toEqual(['Capyvarias', 'Órbita']);
+  fireEvent.change(filter, { target: { value: 'installable' } });
+  expect(titles()).toEqual(['Órbita']);
+  fireEvent.change(filter, { target: { value: 'installed' } });
+  expect(titles()).toEqual(['Capyvarias']);
+  expect(
+    vi.mocked(invoke).mock.calls.filter(([name]) => name === 'list_library'),
+  ).toHaveLength(1);
 });

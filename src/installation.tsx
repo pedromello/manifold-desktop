@@ -1,3 +1,4 @@
+import { type Delivery, updateDelivery } from './delivery';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
@@ -10,7 +11,11 @@ import {
   useRef,
   useState,
 } from 'react';
-import { DownloadMetricState, updateDownloadMetrics } from './download-metrics';
+import {
+  DownloadMetricState,
+  isTransferPhase,
+  updateDownloadMetrics,
+} from './download-metrics';
 import {
   DistributionAdapter,
   DistributionPlan,
@@ -52,6 +57,23 @@ export type InstallationProgress = {
   bytesPerSecond?: number;
   estimatedSecondsRemaining?: number;
 };
+
+type TransferState = {
+  delivery: Delivery;
+  lastByteAt: number;
+};
+
+// Presentation data only, never passed to a native command.
+export type DownloadJob = InstallationProgress &
+  Partial<TransferState> & {
+    artwork?: string | null;
+    operation?: 'install' | 'update';
+  };
+type StartDownload = (
+  gameSlug: string,
+  title: string,
+  artwork?: string | null,
+) => Promise<void>;
 
 type GameProcessState = {
   gameSlug: string;
@@ -123,12 +145,12 @@ export function normalizeUninstallFailure(reason: unknown): UninstallFailure {
 }
 
 type InstallationContextValue = {
-  progress: Record<string, InstallationProgress>;
+  progress: Record<string, DownloadJob>;
   installed: Record<string, InstalledGame>;
   playing: Record<string, boolean>;
   availableUpdates: Record<string, UpdateAvailability>;
-  install: (gameSlug: string, title: string) => Promise<void>;
-  update: (gameSlug: string, title: string) => Promise<void>;
+  install: StartDownload;
+  update: StartDownload;
   cancel: (gameSlug: string) => Promise<void>;
   launch: (gameSlug: string) => Promise<void>;
   uninstall: (gameSlug: string) => Promise<void>;
@@ -155,15 +177,20 @@ export function InstallationProvider({
   children,
   adapter = productionDistributionAdapter,
 }: PropsWithChildren<{ adapter?: DistributionAdapter }>) {
-  const [progress, setProgress] = useState<
-    Record<string, InstallationProgress>
-  >({});
+  const [progress, setProgress] = useState<Record<string, DownloadJob>>({});
   const [installed, setInstalled] = useState<Record<string, InstalledGame>>({});
   const [playing, setPlaying] = useState<Record<string, boolean>>({});
   const [availableUpdates, setAvailableUpdates] = useState<
     Record<string, UpdateAvailability>
   >({});
-  const downloadMetrics = useRef<Record<string, DownloadMetricState>>({});
+  const downloadMetrics = useRef<
+    Record<
+      string,
+      DownloadMetricState &
+        TransferState & { phase: InstallationPhase; bytes: number }
+    >
+  >({});
+  const pendingCommands = useRef(new Set<string>());
 
   const refresh = useCallback(async () => {
     try {
@@ -195,27 +222,69 @@ export function InstallationProvider({
     void listen<InstallationProgress>('installation-progress', (event) => {
       if (!active) return;
       const update = event.payload;
-      if (update.phase === 'downloading') {
+      const { gameSlug, phase } = update;
+      let measured: Pick<
+        DownloadJob,
+        | 'bytesPerSecond'
+        | 'estimatedSecondsRemaining'
+        | 'delivery'
+        | 'lastByteAt'
+      > = {};
+      if (isTransferPhase(phase)) {
+        const prior = downloadMetrics.current[gameSlug];
+        const previous =
+          prior?.phase === phase && prior.bytes <= update.downloadedBytes
+            ? prior
+            : undefined;
+        const now = performance.now();
+        const advanced = !previous || update.downloadedBytes > previous.bytes;
+        const resumed =
+          previous && advanced && now - previous.lastByteAt >= 5000;
         const metrics = updateDownloadMetrics(
-          downloadMetrics.current[update.gameSlug],
+          resumed ? undefined : previous,
           update.downloadedBytes,
           update.totalBytes,
-          performance.now(),
+          now,
         );
-        downloadMetrics.current[update.gameSlug] = metrics.state;
-        setProgress((current) => ({
-          ...current,
-          [update.gameSlug]: {
-            ...update,
-            bytesPerSecond: metrics.bytesPerSecond,
-            estimatedSecondsRemaining: metrics.estimatedSecondsRemaining,
-          },
-        }));
+        const lastByteAt = advanced ? now : previous.lastByteAt;
+        const delivery = advanced
+          ? updateDelivery(
+              resumed ? undefined : previous?.delivery,
+              metrics.bytesPerSecond,
+              now,
+            )
+          : previous.delivery;
+        downloadMetrics.current[gameSlug] = {
+          ...metrics.state,
+          phase,
+          bytes: update.downloadedBytes,
+          lastByteAt,
+          delivery,
+        };
+        measured = {
+          lastByteAt,
+          delivery,
+          bytesPerSecond: metrics.bytesPerSecond,
+          estimatedSecondsRemaining: metrics.estimatedSecondsRemaining,
+        };
       } else {
-        delete downloadMetrics.current[update.gameSlug];
-        setProgress((current) => ({ ...current, [update.gameSlug]: update }));
+        delete downloadMetrics.current[gameSlug];
       }
-      if (update.phase === 'installed') void refresh();
+      setProgress((current) => {
+        const previous = current[gameSlug];
+        return {
+          ...current,
+          [gameSlug]: {
+            ...update,
+            ...measured,
+            artwork: previous?.artwork,
+            operation: previous?.operation,
+          },
+        };
+      });
+      // Commands started here already refresh the registry after they succeed.
+      if (phase === 'installed' && !pendingCommands.current.has(gameSlug))
+        void refresh();
     })
       .then((unlisten) => {
         if (active) disposers.push(unlisten);
@@ -244,7 +313,8 @@ export function InstallationProvider({
   }, [refresh, refreshPlaying]);
 
   const install = useCallback(
-    async (gameSlug: string, title: string) => {
+    async (gameSlug: string, title: string, artwork?: string | null) => {
+      pendingCommands.current.add(gameSlug);
       delete downloadMetrics.current[gameSlug];
       setProgress((current) => ({
         ...current,
@@ -252,6 +322,8 @@ export function InstallationProvider({
           gameSlug,
           title,
           phase: 'resolving',
+          artwork,
+          operation: 'install',
           downloadedBytes: 0,
           totalBytes: 0,
           version: null,
@@ -289,15 +361,18 @@ export function InstallationProvider({
             retryable: cancelled ? undefined : failure.retryable,
           },
         }));
+      } finally {
+        pendingCommands.current.delete(gameSlug);
       }
     },
     [adapter, refresh],
   );
 
   const update = useCallback(
-    async (gameSlug: string, title: string) => {
+    async (gameSlug: string, title: string, artwork?: string | null) => {
       const current = installed[gameSlug];
-      if (!current) return install(gameSlug, title);
+      if (!current) return install(gameSlug, title, artwork);
+      pendingCommands.current.add(gameSlug);
       delete downloadMetrics.current[gameSlug];
       setProgress((values) => ({
         ...values,
@@ -305,6 +380,8 @@ export function InstallationProvider({
           gameSlug,
           title,
           phase: 'preparing_update',
+          artwork,
+          operation: 'update',
           downloadedBytes: 0,
           totalBytes: 0,
           version: availableUpdates[gameSlug]?.targetVersion ?? null,
@@ -364,6 +441,8 @@ export function InstallationProvider({
             retryable: cancelled ? undefined : failure.retryable,
           },
         }));
+      } finally {
+        pendingCommands.current.delete(gameSlug);
       }
     },
     [adapter, availableUpdates, install, installed, refresh],

@@ -1,6 +1,11 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import {
+  Link,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from 'react-router-dom';
 import {
   isPublisherError,
   findStoredPublisherRelease,
@@ -145,6 +150,29 @@ function useGameReleases(
     retry: () => setRequestVersion((value) => value + 1),
   };
 }
+export function StudioArtwork({ game }: { game: PublisherGame }) {
+  const [failed, setFailed] = useState<string[]>([]);
+  const src = [game.bannerUrl, game.iconUrl].find(
+    (url) => url && !failed.includes(url),
+  );
+  return (
+    <div className="studio-game-art" aria-hidden="true">
+      {src ? (
+        <img
+          src={src}
+          className={src === game.iconUrl ? 'studio-icon' : undefined}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailed((prev) => [...prev, src])}
+        />
+      ) : (
+        <span>{Array.from(game.title)[0]}</span>
+      )}
+    </div>
+  );
+}
+
 export function StudioPage({
   studios,
   adapter = publisherAdapter,
@@ -152,7 +180,11 @@ export function StudioPage({
 }: StudioPageProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const [selectedSlug, setSelectedSlug] = useState(studios[0]?.slug ?? '');
+  const [params, setParams] = useSearchParams();
+  const selectedSlug =
+    studios.find((studio) => studio.slug === params.get('studio'))?.slug ??
+    studios[0]?.slug ??
+    '';
   const { games, loading, errorKey, retry } = useStudioGames(
     selectedSlug,
     adapter,
@@ -160,26 +192,21 @@ export function StudioPage({
   );
   const studio = studios.find((value) => value.slug === selectedSlug);
 
-  useEffect(() => {
-    if (!studios.some((value) => value.slug === selectedSlug)) {
-      setSelectedSlug(studios[0]?.slug ?? '');
-    }
-  }, [selectedSlug, studios]);
-
   return (
     <section className="studio-page" aria-labelledby="studio-title">
       <header className="page-header studio-header">
         <div>
-          <span className="eyebrow">{t('studio.eyebrow')}</span>
           <h1 id="studio-title">{t('studio.title')}</h1>
-          <p>{t('studio.intro')}</p>
         </div>
         {studios.length > 1 && (
           <label className="studio-selector">
             <span>{t('studio.chooseStudio')}</span>
             <select
+              aria-label={t('studio.chooseStudio')}
               value={selectedSlug}
-              onChange={(event) => setSelectedSlug(event.target.value)}
+              onChange={(event) =>
+                setParams({ studio: event.target.value }, { replace: true })
+              }
             >
               {studios.map((value) => (
                 <option key={value.id} value={value.slug}>
@@ -194,7 +221,7 @@ export function StudioPage({
       {studio && (
         <div className="studio-context">
           <div className="studio-identity">
-            <strong>{studio.name}</strong>
+            {studios.length === 1 && <strong>{studio.name}</strong>}
             <span>{studio.description || t('studio.noDescription')}</span>
           </div>
           {studio.isPublisher && (
@@ -220,27 +247,22 @@ export function StudioPage({
           <span>{t('studio.emptyHelp')}</span>
         </div>
       ) : (
-        <div className="studio-game-list">
+        <div className="studio-game-list" aria-busy={loading}>
           {games.map((game) => (
             <article className="studio-game-row" key={game.id}>
-              <div className="studio-game-art">
-                {game.bannerUrl || game.iconUrl ? (
-                  <img src={game.bannerUrl ?? game.iconUrl ?? ''} alt="" />
-                ) : (
-                  <span>{game.title.slice(0, 1).toUpperCase()}</span>
-                )}
-              </div>
+              <StudioArtwork game={game} />
               <div className="studio-game-copy">
-                <h2>{game.title}</h2>
+                <h2 id={`game-${game.id}`}>{game.title}</h2>
                 <p>{game.description}</p>
               </div>
-              <span className="game-state">
+              <span className="game-state" data-status={game.status}>
                 {t('studio.gameStatus.' + game.status.toLowerCase(), {
                   defaultValue: game.status,
                 })}
               </span>
               <button
                 className="row-action"
+                aria-describedby={`game-${game.id}`}
                 onClick={() =>
                   navigate(`/studio/${selectedSlug}/games/${game.slug}`)
                 }
@@ -334,12 +356,19 @@ export function StudioGamePage({
 
   return (
     <section className="studio-page" aria-labelledby="studio-game-title">
-      <Link className="back-link" to="/studio">
+      <Link
+        className="back-link"
+        to={
+          studios.length > 1
+            ? `/studio?studio=${encodeURIComponent(studio.slug)}`
+            : '/studio'
+        }
+      >
         ← {studio.name}
       </Link>
       <header className="page-header game-release-header">
+        <StudioArtwork game={game} />
         <div>
-          <span className="eyebrow">{t('studio.gameEyebrow')}</span>
           <h1 id="studio-game-title">{game.title}</h1>
           <p>{t('studio.releasesIntro')}</p>
         </div>
@@ -362,7 +391,7 @@ export function StudioGamePage({
             {releases.map((release) => (
               <article className="release-card" key={release.id}>
                 <div className="release-copy">
-                  <h2>{release.version}</h2>
+                  <h2 id={`release-${release.id}`}>{release.version}</h2>
                   <span>
                     {t('studio.releaseNumber', {
                       number: release.releaseNumber,
@@ -383,6 +412,7 @@ export function StudioGamePage({
                 {release.status !== 'PUBLISHED' && (
                   <Link
                     className="secondary-link"
+                    aria-describedby={`release-${release.id}`}
                     onClick={() => rememberRelease(release)}
                     to={`/studio/${studio.slug}/games/${game.slug}/releases/${release.id}`}
                   >

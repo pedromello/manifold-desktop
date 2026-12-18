@@ -284,3 +284,40 @@ it('maps release-list authentication errors and expires the session', async () =
   ).toBeInTheDocument();
   expect(onUnauthorized).toHaveBeenCalledTimes(1);
 });
+
+it('returns to the selected studio from its versions page', async () => {
+  const publishing = adapter(
+    vi.fn().mockResolvedValue([
+      {
+        id: 'test',
+        slug: 'demo',
+        title: 'Test Game',
+        description: 'Demo',
+        status: 'ACTIVE',
+        iconUrl: null,
+        bannerUrl: null,
+      },
+    ]),
+  );
+  const props = { studios, adapter: publishing, onUnauthorized: vi.fn() };
+  render(
+    <MemoryRouter initialEntries={['/studio?studio=studio-two']}>
+      <Routes>
+        <Route path="/studio" element={<StudioPage {...props} />} />
+        <Route
+          path="/studio/:studioSlug/games/:gameSlug"
+          element={<StudioGamePage {...props} />}
+        />
+      </Routes>
+    </MemoryRouter>,
+  );
+  expect(screen.getByRole('combobox')).toHaveValue('studio-two');
+  fireEvent.click(await screen.findByRole('button', { name: 'View versions' }));
+  fireEvent.click(await screen.findByRole('link', { name: /Studio Two/ }));
+  expect(screen.getByRole('combobox')).toHaveValue('studio-two');
+  expect(
+    await screen.findByRole('heading', { name: 'Test Game' }),
+  ).toBeInTheDocument();
+  expect(publishing.createDraft).not.toHaveBeenCalled();
+  expect(publishing.publish).not.toHaveBeenCalled();
+});

@@ -1,3 +1,8 @@
+import {
+  readCharacterPreference,
+  saveCharacterPreference,
+} from './character-preference';
+import { Link } from 'react-router-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { FormEvent, useEffect, useState } from 'react';
@@ -20,8 +25,10 @@ type InstallationDiagnostics = {
   events: InstallationDiagnosticEvent[];
 };
 
-export function SettingsPage() {
+type SettingsProps = { username?: string; onLogout?: () => void };
+export function SettingsPage({ username, onLogout }: SettingsProps) {
   const { t, i18n } = useTranslation();
+  const [characters, setCharacters] = useState(readCharacterPreference);
   const [preferences, setPreferences] =
     useState<InstallationPreferences | null>(null);
   const [directory, setDirectory] = useState('');
@@ -29,6 +36,7 @@ export function SettingsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [errorKey, setErrorKey] = useState<string | null>(null);
+  const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] =
     useState<InstallationDiagnostics | null>(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
@@ -47,6 +55,16 @@ export function SettingsPage() {
       .finally(() => setLoading(false));
   }, []);
 
+  useEffect(() => {
+    if (!saved) return;
+    const timer = window.setTimeout(() => setSaved(false), 2500);
+    return () => window.clearTimeout(timer);
+  }, [saved]);
+  useEffect(() => {
+    if (!diagnosticsCopied) return;
+    const timer = window.setTimeout(() => setDiagnosticsCopied(false), 2500);
+    return () => window.clearTimeout(timer);
+  }, [diagnosticsCopied]);
   async function save(event: FormEvent) {
     event.preventDefault();
     setSaving(true);
@@ -62,7 +80,6 @@ export function SettingsPage() {
       setPreferences(value);
       setDirectory(value.installDirectory ?? '');
       setSaved(true);
-      window.setTimeout(() => setSaved(false), 2500);
     } catch {
       setErrorKey('settings.saveError');
     } finally {
@@ -78,7 +95,10 @@ export function SettingsPage() {
     setErrorKey(null);
     try {
       const selected = await open({ directory: true, multiple: false });
-      if (typeof selected === 'string') setDirectory(selected);
+      if (typeof selected === 'string') {
+        setSaved(false);
+        setDirectory(selected);
+      }
     } catch {
       setErrorKey('settings.folderError');
     }
@@ -86,13 +106,14 @@ export function SettingsPage() {
 
   async function loadDiagnostics() {
     setDiagnosticsLoading(true);
-    setErrorKey(null);
+    setDiagnosticsError(null);
+    setDiagnosticsCopied(false);
     try {
       setDiagnostics(
         await invoke<InstallationDiagnostics>('get_installation_diagnostics'),
       );
     } catch {
-      setErrorKey('settings.diagnosticsError');
+      setDiagnosticsError('settings.diagnosticsError');
     } finally {
       setDiagnosticsLoading(false);
     }
@@ -100,46 +121,94 @@ export function SettingsPage() {
 
   async function copyDiagnostics() {
     if (!diagnostics) return;
+    setDiagnosticsError(null);
     try {
       await navigator.clipboard.writeText(JSON.stringify(diagnostics, null, 2));
       setDiagnosticsCopied(true);
-      window.setTimeout(() => setDiagnosticsCopied(false), 2500);
     } catch {
-      setErrorKey('settings.diagnosticsCopyError');
+      setDiagnosticsError('settings.diagnosticsCopyError');
     }
   }
 
   return (
     <section className="settings-page" aria-labelledby="settings-title">
       <header className="page-header">
-        <span className="eyebrow">{t('settings.eyebrow')}</span>
-        <h1 id="settings-title">{t('settings.title')}</h1>
+        <h1 id="settings-title">{t('nav.settings')}</h1>
+        {onLogout && (
+          <div className="account-indicator">
+            {username !== undefined ? (
+              <>
+                <span title={username} dir="auto">
+                  {username}
+                </span>
+                <button type="button" onClick={onLogout}>
+                  {t('account.signOut')}
+                </button>
+              </>
+            ) : (
+              <Link to="/login">{t('account.signIn')}</Link>
+            )}
+          </div>
+        )}
       </header>
-      <div className="settings-card">
-        <label>
-          <strong>{t('settings.language')}</strong>
-          <span id="language-help">{t('settings.languageHelp')}</span>
+      <section
+        className="settings-block character-settings"
+        aria-labelledby="appearance-heading"
+      >
+        <h2 id="appearance-heading">{t('settings.appearance')}</h2>
+        <label className="settings-row">
+          <span className="settings-copy">
+            <strong id="language-label">{t('settings.language')}</strong>
+            <span id="language-help">{t('settings.languageHelp')}</span>
+          </span>
           <select
+            aria-labelledby="language-label"
             aria-describedby="language-help"
             value={i18n.language}
-            onChange={(event) => void changeLanguage(event.target.value)}
+            onChange={(e) => void changeLanguage(e.target.value)}
           >
             <option value="pt-BR">{t('settings.portuguese')}</option>
             <option value="en-US">{t('settings.english')}</option>
           </select>
         </label>
-      </div>
-      <form className="settings-card" onSubmit={save}>
-        <label>
-          <strong>{t('settings.installLocation')}</strong>
-          <span id="install-help">{t('settings.installHelp')}</span>
+        <label className="settings-row">
+          <span className="settings-copy">
+            <strong id="characters-label">{t('settings.characters')}</strong>
+            <span id="characters-help">{t('settings.charactersHelp')}</span>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            aria-labelledby="characters-label"
+            aria-describedby="characters-help"
+            checked={characters}
+            onChange={({ currentTarget }) => {
+              setCharacters(currentTarget.checked);
+              saveCharacterPreference(currentTarget.checked);
+            }}
+          />
+        </label>
+      </section>
+      <form
+        className="settings-block settings-folder"
+        onSubmit={save}
+        aria-labelledby="install-location"
+      >
+        <h2 id="install-location">{t('settings.installLocation')}</h2>
+        <p id="install-help" className="folder-caption">
+          {t('settings.installHelp')}
+        </p>
+        <div className="folder-fields">
           <input
             aria-describedby="install-help install-location-status"
-            aria-label={t('settings.installLocation')}
+            aria-labelledby="install-location"
             disabled={loading || saving}
             placeholder={preferences?.defaultInstallDirectory ?? ''}
             value={directory}
-            onChange={(event) => setDirectory(event.target.value)}
+            onChange={(e) => {
+              setDirectory(e.target.value);
+              setSaved(false);
+            }}
           />
           <button
             className="secondary-action folder-picker"
@@ -149,6 +218,8 @@ export function SettingsPage() {
           >
             {t('settings.chooseFolder')}
           </button>
+        </div>
+        <div className="folder-actions">
           <small id="install-location-status">
             {loading
               ? t('settings.loading')
@@ -156,51 +227,59 @@ export function SettingsPage() {
                 ? t('settings.customLocation')
                 : t('settings.defaultLocation')}
           </small>
-        </label>
-        <button
-          className="game-action"
-          disabled={loading || saving}
-          type="submit"
-        >
-          {saving ? t('settings.saving') : t('settings.save')}
-        </button>
-        {saved && (
-          <span className="settings-saved" role="status">
-            {t('settings.saved')}
-          </span>
-        )}
+          {saved && (
+            <span className="settings-saved" role="status">
+              {t('settings.saved')}
+            </span>
+          )}
+          <button
+            className="game-action"
+            disabled={loading || saving}
+            type="submit"
+          >
+            {saving ? t('settings.saving') : t('settings.save')}
+          </button>
+        </div>
         {errorKey && (
           <span className="settings-error" role="alert">
             {t(errorKey)}
           </span>
         )}
       </form>
-      <div className="settings-card diagnostics-card">
-        <div>
-          <strong>{t('settings.diagnostics')}</strong>
-          <p>{t('settings.diagnosticsHelp')}</p>
-        </div>
-        <div className="diagnostics-actions">
-          <button
-            className="secondary-action"
-            disabled={diagnosticsLoading}
-            type="button"
-            onClick={() => void loadDiagnostics()}
-          >
-            {diagnosticsLoading
-              ? t('settings.diagnosticsLoading')
-              : t('settings.diagnosticsLoad')}
-          </button>
-          {diagnostics && (
+      <section
+        className="settings-block diagnostics-card"
+        aria-labelledby="diagnostics-title"
+      >
+        <h2 id="diagnostics-title">{t('settings.diagnostics')}</h2>
+        <div className="settings-row">
+          <p className="folder-caption">{t('settings.diagnosticsHelp')}</p>
+          <div className="diagnostics-actions">
             <button
               className="secondary-action"
+              disabled={diagnosticsLoading}
               type="button"
-              onClick={() => void copyDiagnostics()}
+              onClick={() => void loadDiagnostics()}
             >
-              {t('settings.diagnosticsCopy')}
+              {diagnosticsLoading
+                ? t('settings.diagnosticsLoading')
+                : t('settings.diagnosticsLoad')}
             </button>
-          )}
+            {diagnostics && (
+              <button
+                className="secondary-action"
+                type="button"
+                onClick={() => void copyDiagnostics()}
+              >
+                {t('settings.diagnosticsCopy')}
+              </button>
+            )}
+          </div>
         </div>
+        {diagnosticsError && (
+          <p className="settings-error" role="alert">
+            {t(diagnosticsError)}
+          </p>
+        )}
         {diagnostics && (
           <pre className="diagnostics-output" tabIndex={0}>
             {JSON.stringify(diagnostics, null, 2)}
@@ -211,7 +290,7 @@ export function SettingsPage() {
             {t('settings.diagnosticsCopied')}
           </span>
         )}
-      </div>
+      </section>
     </section>
   );
 }

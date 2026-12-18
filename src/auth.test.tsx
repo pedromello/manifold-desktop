@@ -46,3 +46,22 @@ it('completes the email OTP sign-in flow', async () => {
     code: '123456',
   });
 });
+
+it('clears a code when switching accounts and keeps the active mode accessible', async () => {
+  vi.mocked(invoke).mockResolvedValue({ message: 'sent' });
+  render(<AuthPanel onAuthenticated={vi.fn()} />);
+  expect(screen.getByRole('button', { name: 'Sign in' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  fireEvent.change(screen.getByLabelText('Email or username'), {
+    target: { value: 'demo' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Send login code' }));
+  const field = await screen.findByRole('textbox', { name: /6-digit code/ });
+  fireEvent.change(field, { target: { value: '12-34 56' } });
+  expect(field).toHaveValue('123456');
+  fireEvent.click(screen.getByRole('button', { name: /another account/i }));
+  expect(screen.getByLabelText('Email or username')).toHaveFocus();
+  expect(screen.queryByDisplayValue('123456')).not.toBeInTheDocument();
+});

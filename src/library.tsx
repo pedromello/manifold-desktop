@@ -1,10 +1,15 @@
 import { invoke } from '@tauri-apps/api/core';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
+import cartridges from './assets/cartridges.webp';
+import './library.css';
 import { AuthPanel, AuthUser } from './auth';
 import { distributionErrorKey } from './distribution-errors';
 import {
+  type InstallationProgress,
+  type InstalledGame,
+  type UpdateAvailability,
   normalizeUninstallFailure,
   UninstallErrorCode,
   useInstallations,
@@ -42,14 +47,57 @@ type LibraryPageProps = {
   onSessionExpired: () => void;
 };
 
-function readableDate(value: string, locale: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.valueOf())) return null;
-  return new Intl.DateTimeFormat(locale, {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  }).format(date);
+function normalizeSearch(value: string) {
+  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+}
+
+function canInstall(game: LibraryGame) {
+  return game.status === 'ACTIVE' && game.purchaseMode === 'PLATFORM';
+}
+
+const filters = ['all', 'installed', 'installable', 'updates'] as const;
+const sorts = ['recent', 'az', 'za'] as const;
+
+const icons = {
+  search: (
+    <>
+      <circle cx="10" cy="10" r="6.75" />
+      <path d="m15 15 6 6" />
+    </>
+  ),
+  refresh: (
+    <path d="M20.5 10A8.5 8.5 0 0 0 6 5.8L3.5 8.5M3.5 3v5.5H9m-5.5 5.5A8.5 8.5 0 0 0 18 18.2l2.5-2.7m0 5.5v-5.5H15" />
+  ),
+  list: <path d="M8 5h13M8 12h13M8 19h13M3 5h.5M3 12h.5M3 19h.5" />,
+  grid: <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" />,
+  filter: <path d="M2 5h20M5 12h14M9 19h6" />,
+  down: <path d="m6 9 6 6 6-6" />,
+  remove: <path d="M3 6h18M9 6V3h6v3m-9 0 1 15h10l1-15M10 10v7m4-7v7" />,
+  play: (
+    <path
+      fill="currentColor"
+      stroke="none"
+      d="M6 4q0-2 2-1l13 8q1.5 1 0 2L8 21q-2 1-2-1z"
+    />
+  ),
+};
+
+function LibraryIcon({ name }: { name: keyof typeof icons }) {
+  return (
+    <svg
+      aria-hidden="true"
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      {icons[name]}
+    </svg>
+  );
 }
 
 function uninstallErrorKey(code: UninstallErrorCode) {
@@ -90,8 +138,13 @@ export function LibraryPage({
   } = useInstallations();
   const [catalog, setCatalog] = useState<LibraryCatalog | null>(null);
   const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<(typeof filters)[number]>('all');
+  const [sort, setSort] = useState<(typeof sorts)[number]>('recent');
+  const [view, setView] = useState<'grid' | 'list'>('grid');
+  const searchInput = useRef<HTMLInputElement>(null);
+  const uninstallTrigger = useRef<HTMLButtonElement>(null);
   const [loading, setLoading] = useState(Boolean(user));
-  const [error, setError] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [version, setVersion] = useState(0);
   const [launchingSlug, setLaunchingSlug] = useState<string | null>(null);
   const [launchErrors, setLaunchErrors] = useState<Record<string, boolean>>({});
@@ -143,7 +196,7 @@ export function LibraryPage({
     }
     let active = true;
     setLoading(true);
-    setError(null);
+    setLoadFailed(false);
     invoke<LibraryCatalog>('list_library')
       .then((result) => {
         if (active) setCatalog(result);
@@ -151,7 +204,7 @@ export function LibraryPage({
       .catch((reason: unknown) => {
         if (!active) return;
         const message = typeof reason === 'string' ? reason : '';
-        setError(t('library.unavailable'));
+        setLoadFailed(true);
         if (/session|permission|forbidden|unauthorized/i.test(message)) {
           onSessionExpired();
         }
@@ -162,57 +215,123 @@ export function LibraryPage({
     return () => {
       active = false;
     };
-  }, [onSessionExpired, t, user, version]);
+  }, [onSessionExpired, user, version]);
+
+  const sortedGames = useMemo(() => {
+    if (!catalog?.games.length) return [];
+    const formatDate = new Intl.DateTimeFormat(i18n.language, {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+    const rows = catalog.games.map((game) => {
+      const time = Date.parse(game.acquiredAt);
+      return {
+        game,
+        search: normalizeSearch(
+          [game.title, game.developerName, game.outlet?.name].join(' '),
+        ),
+        date: Number.isNaN(time) ? null : formatDate.format(time),
+        time: Number.isNaN(time) ? -Infinity : time,
+      };
+    });
+    if (sort === 'recent')
+      return rows.sort((a, b) => (b.time === a.time ? 0 : b.time - a.time));
+    const compareNames = new Intl.Collator(i18n.language, {
+      numeric: true,
+      sensitivity: 'base',
+    });
+    return rows.sort((a, b) => {
+      const byTitle = compareNames.compare(a.game.title, b.game.title);
+      return sort === 'az' ? byTitle : -byTitle;
+    });
+  }, [catalog, sort, i18n.language]);
 
   const games = useMemo(() => {
-    const normalized = query.trim().toLocaleLowerCase();
-    if (!normalized) return catalog?.games ?? [];
-    return (catalog?.games ?? []).filter((game) =>
-      [game.title, game.developerName, game.outlet?.name]
-        .filter(Boolean)
-        .some((value) => value?.toLocaleLowerCase().includes(normalized)),
-    );
-  }, [catalog, query]);
+    const term = normalizeSearch(query.trim());
+    if (!term && filter === 'all') return sortedGames;
+    return sortedGames.filter(({ game, search }) => {
+      if (!search.includes(term)) return false;
+      switch (filter) {
+        case 'installed':
+          return Boolean(installed[game.slug]);
+        case 'installable':
+          return !installed[game.slug] && canInstall(game);
+        case 'updates':
+          return Boolean(availableUpdates[game.slug]) && canInstall(game);
+        default:
+          return true;
+      }
+    });
+  }, [sortedGames, query, filter, installed, availableUpdates]);
+
+  function refreshLibrary() {
+    setVersion((value) => value + 1);
+    // InstallationProvider already checks on startup and when installations change.
+    const slugs = (catalog?.games ?? [])
+      .filter(
+        (game) =>
+          canInstall(game) && installed[game.slug]?.status === 'INSTALLED',
+      )
+      .map((game) => game.slug);
+    if (slugs.length) void checkForUpdates(slugs);
+  }
+
+  function clearFilters() {
+    setQuery('');
+    setFilter('all');
+    searchInput.current?.focus();
+  }
+
+  const askToUninstall = useCallback(
+    (game: LibraryGame, trigger: HTMLButtonElement) => {
+      uninstallTrigger.current = trigger;
+      setUninstallError(null);
+      setUninstallSuccess(null);
+      setUninstallTarget(game);
+    },
+    [],
+  );
 
   useEffect(() => {
-    const installedSlugs = (catalog?.games ?? [])
-      .filter(
-        (game) => game.status === 'ACTIVE' && game.purchaseMode === 'PLATFORM',
-      )
-      .map((game) => game.slug)
-      .filter((slug) => installed[slug]?.status === 'INSTALLED');
-    void checkForUpdates(installedSlugs);
-  }, [catalog, checkForUpdates, installed]);
+    if (uninstallTarget || !uninstallTrigger.current) return;
+    const trigger = uninstallTrigger.current;
+    uninstallTrigger.current = null;
+    if (trigger.isConnected) trigger.focus();
+    else searchInput.current?.focus();
+  }, [uninstallTarget]);
 
-  if (!user) {
-    return <AuthPanel onAuthenticated={onAuthenticated} />;
-  }
-
-  async function handleGameAction(game: LibraryGame) {
-    if (game.status !== 'ACTIVE' || game.purchaseMode !== 'PLATFORM') return;
-    const installation = installed[game.slug];
-    const needsRepair = installation?.status === 'REPAIR_NEEDED';
-    const updateInfo = availableUpdates[game.slug];
-    if (playing[game.slug]) return;
-    setLaunchErrors((current) => ({ ...current, [game.slug]: false }));
-    if (installation && !needsRepair && !updateInfo) {
-      setLaunchingSlug(game.slug);
-      try {
-        await launch(game.slug);
-      } catch {
-        setLaunchErrors((current) => ({ ...current, [game.slug]: true }));
-      } finally {
-        setLaunchingSlug(null);
+  const handleGameAction = useCallback(
+    async (game: LibraryGame) => {
+      if (!canInstall(game)) return;
+      const installation = installed[game.slug];
+      const needsRepair = installation?.status === 'REPAIR_NEEDED';
+      const updateInfo = availableUpdates[game.slug];
+      if (playing[game.slug]) return;
+      setLaunchErrors((current) =>
+        current[game.slug] ? { ...current, [game.slug]: false } : current,
+      );
+      if (installation && !needsRepair && !updateInfo) {
+        setLaunchingSlug(game.slug);
+        try {
+          await launch(game.slug);
+        } catch {
+          setLaunchErrors((current) => ({ ...current, [game.slug]: true }));
+        } finally {
+          setLaunchingSlug(null);
+        }
+        return;
       }
-      return;
-    }
-    if (installation && updateInfo && !needsRepair) {
-      await update(game.slug, game.title);
-    } else {
-      await install(game.slug, game.title);
-    }
-  }
+      if (installation && updateInfo && !needsRepair) {
+        await update(game.slug, game.title, game.bannerUrl || game.iconUrl);
+      } else {
+        await install(game.slug, game.title, game.bannerUrl || game.iconUrl);
+      }
+    },
+    [installed, availableUpdates, playing, launch, update, install],
+  );
 
+  if (!user) return <AuthPanel onAuthenticated={onAuthenticated} />;
   async function confirmUninstall() {
     if (!uninstallTarget) return;
     setUninstallError(null);
@@ -241,274 +360,144 @@ export function LibraryPage({
         )}
         <header className="library-header">
           <div>
-            <span className="eyebrow">{t('library.eyebrow')}</span>
             <h1 id="library-title">{t('library.title')}</h1>
-            <p>{t('library.intro')}</p>
+            <div className="library-summary">
+              <span
+                role="status"
+                title={t('library.signedIn', { username: user.username })}
+              >
+                {loading && !catalog
+                  ? t('library.loading')
+                  : t('common.games', { count: games.length })}
+              </span>
+              <button type="button" onClick={refreshLibrary} disabled={loading}>
+                <LibraryIcon name="refresh" />
+                {t('library.refresh')}
+              </button>
+            </div>
           </div>
-          <div className="library-tools">
+          <img
+            className="library-cartridges"
+            src={cartridges}
+            width="600"
+            height="273"
+            alt=""
+          />
+        </header>
+
+        <div className="library-tools">
+          <label className="library-search">
+            <LibraryIcon name="search" />
             <input
+              ref={searchInput}
+              type="search"
               aria-label={t('library.searchLabel')}
               placeholder={t('library.searchPlaceholder')}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
-            <button onClick={() => setVersion((value) => value + 1)}>
-              {t('common.refresh')}
-            </button>
-          </div>
-        </header>
-
-        {loading ? (
+          </label>
+          <label className="library-select">
+            <LibraryIcon name="filter" />
+            <select
+              aria-label={t('library.filterLabel')}
+              value={filter}
+              onChange={(event) =>
+                setFilter(event.target.value as typeof filter)
+              }
+            >
+              {filters.map((option) => (
+                <option key={option} value={option}>
+                  {t(`library.filters.${option}`)}
+                </option>
+              ))}
+            </select>
+            <LibraryIcon name="down" />
+          </label>
+          <label className="library-select">
+            <select
+              aria-label={t('library.sortLabel')}
+              value={sort}
+              onChange={(event) => setSort(event.target.value as typeof sort)}
+            >
+              {sorts.map((option) => (
+                <option key={option} value={option}>
+                  {t(`library.sorts.${option}`)}
+                </option>
+              ))}
+            </select>
+            <LibraryIcon name="down" />
+          </label>
           <div
-            className="library-grid"
-            aria-label={t('library.loading')}
-            role="status"
+            className="library-views"
+            role="group"
+            aria-label={t('library.viewLabel')}
           >
-            {[1, 2, 3].map((item) => (
-              <div className="library-card skeleton" key={item} />
+            {(['list', 'grid'] as const).map((mode) => (
+              <button
+                type="button"
+                key={mode}
+                aria-label={t(`library.${mode}`)}
+                title={t(`library.${mode}`)}
+                aria-pressed={view === mode}
+                onClick={() => setView(mode)}
+              >
+                <LibraryIcon name={mode} />
+              </button>
             ))}
           </div>
-        ) : error ? (
-          <div className="catalog-state error-state" role="alert">
-            <span>{t('library.loadError')}</span>
-            <strong>{error}</strong>
-            <button onClick={() => setVersion((value) => value + 1)}>
+        </div>
+
+        {loading && !catalog ? (
+          <div className="library-grid" aria-hidden="true">
+            {[1, 2, 3].map((item) => (
+              <div className="library-art skeleton" key={item} />
+            ))}
+          </div>
+        ) : loadFailed ? (
+          <div className="library-state" role="alert">
+            <strong>{t('library.loadError')}</strong>
+            <span>{t('library.unavailable')}</span>
+            <button type="button" onClick={refreshLibrary}>
               {t('common.retry')}
             </button>
           </div>
         ) : catalog?.games.length === 0 ? (
-          <div className="catalog-state library-empty">
+          <div className="library-state">
             <strong>{t('library.emptyTitle')}</strong>
             <span>{t('library.emptyText')}</span>
             <Link to="/">{t('library.explore')}</Link>
           </div>
         ) : games.length === 0 ? (
-          <div className="catalog-state">
-            <strong>{t('library.noResults', { query })}</strong>
-            <button onClick={() => setQuery('')}>
-              {t('common.clearSearch')}
+          <div className="library-state">
+            <strong>
+              {filter === 'all'
+                ? t('library.noResults', { query })
+                : t('library.noMatches')}
+            </strong>
+            <button type="button" onClick={clearFilters}>
+              {t('library.clearFilters')}
             </button>
           </div>
         ) : (
-          <>
-            <div className="library-summary">
-              <span>{t('common.games', { count: catalog?.total ?? 0 })}</span>
-              <span>{t('library.signedIn', { username: user.username })}</span>
-            </div>
-            <div className="library-grid">
-              {games.map((game) => {
-                const date = readableDate(game.acquiredAt, i18n.language);
-                const job = progress[game.slug];
-                const isBusy = Boolean(
-                  job &&
-                  [
-                    'queued',
-                    'resolving',
-                    'downloading',
-                    'verifying',
-                    'extracting',
-                    'installing',
-                    'preparing_update',
-                    'downloading_update',
-                    'applying_update',
-                    'verifying_update',
-                    'full_fallback',
-                  ].includes(job.phase),
-                );
-                const installation = installed[game.slug];
-                const needsRepair = installation?.status === 'REPAIR_NEEDED';
-                const updateInfo = availableUpdates[game.slug];
-                const isLaunching = launchingSlug === game.slug;
-                const isPlaying = Boolean(playing[game.slug]);
-                const isLocallyInstallable =
-                  game.status === 'ACTIVE' && game.purchaseMode === 'PLATFORM';
-                const progressLabel = job ? t(`downloads.${job.phase}`) : null;
-                const installFeedbackId = `install-feedback-${game.slug}`;
-                const launchFeedbackId = `launch-feedback-${game.slug}`;
-                return (
-                  <article className="library-card" key={game.libraryId}>
-                    <div className="library-art">
-                      {game.bannerUrl || game.iconUrl ? (
-                        <img
-                          alt={t('library.artwork', { title: game.title })}
-                          src={game.bannerUrl ?? game.iconUrl ?? ''}
-                        />
-                      ) : (
-                        <span>{game.title.slice(0, 1)}</span>
-                      )}
-                      <span className="owned-badge">{t('library.owned')}</span>
-                    </div>
-                    <div className="library-card-content">
-                      <div>
-                        <h2>{game.title}</h2>
-                        <p>{game.developerName}</p>
-                      </div>
-                      <div className="ownership-row">
-                        {game.outlet?.logoUrl ? (
-                          <img alt="" src={game.outlet.logoUrl} />
-                        ) : (
-                          <span className="outlet-mark" aria-hidden="true">
-                            ◉
-                          </span>
-                        )}
-                        <div>
-                          <strong>
-                            {game.outlet
-                              ? t('library.acquiredVia', {
-                                  outlet: game.outlet.name,
-                                })
-                              : game.acquisitionType === 'GRANT'
-                                ? t('library.granted')
-                                : game.acquisitionType === 'MANIFOLD_STORE'
-                                  ? t('library.acquiredStore')
-                                  : t('library.acquiredManifold')}
-                          </strong>
-                          {date && <span>{date}</span>}
-                        </div>
-                      </div>
-                      <div className="library-availability">
-                        <span>{t('library.access')}</span>
-                        {isBusy && job ? (
-                          <strong>
-                            {Math.round(
-                              (job.downloadedBytes /
-                                Math.max(job.totalBytes, 1)) *
-                                100,
-                            )}
-                            %
-                          </strong>
-                        ) : needsRepair ? (
-                          <strong>{t('library.repairNeeded')}</strong>
-                        ) : installation ? (
-                          <strong>v{installation.version}</strong>
-                        ) : null}
-                      </div>
-                      {updateInfo && !isBusy && (
-                        <p className="update-summary">
-                          {t('library.updateAvailable', {
-                            version: updateInfo.targetVersion,
-                          })}
-                          {updateInfo.patchSizeBytes && (
-                            <span>
-                              {t('library.updatePatchDetails', {
-                                size: new Intl.NumberFormat(i18n.language, {
-                                  style: 'unit',
-                                  unit: 'megabyte',
-                                  maximumFractionDigits: 1,
-                                }).format(
-                                  Number(updateInfo.patchSizeBytes) /
-                                    1024 /
-                                    1024,
-                                ),
-                                savings: updateInfo.savingsPercent ?? 0,
-                              })}
-                            </span>
-                          )}
-                        </p>
-                      )}
-                      {isBusy && job && (
-                        <div
-                          className="install-progress"
-                          aria-label={t('library.progressLabel', {
-                            title: game.title,
-                            phase: progressLabel,
-                          })}
-                          aria-valuemax={100}
-                          aria-valuemin={0}
-                          aria-valuenow={Math.round(
-                            (job.downloadedBytes /
-                              Math.max(job.totalBytes, 1)) *
-                              100,
-                          )}
-                          role="progressbar"
-                        >
-                          <span
-                            style={{
-                              width: `${Math.round((job.downloadedBytes / Math.max(job.totalBytes, 1)) * 100)}%`,
-                            }}
-                          />
-                        </div>
-                      )}
-                      <button
-                        className="game-action"
-                        aria-describedby={
-                          [
-                            job?.phase === 'failed' ? installFeedbackId : null,
-                            launchErrors[game.slug] ? launchFeedbackId : null,
-                          ]
-                            .filter(Boolean)
-                            .join(' ') || undefined
-                        }
-                        disabled={
-                          isBusy ||
-                          isLaunching ||
-                          isPlaying ||
-                          !isLocallyInstallable
-                        }
-                        onClick={() => void handleGameAction(game)}
-                      >
-                        {!isLocallyInstallable
-                          ? t('library.localInstallUnavailable')
-                          : isBusy
-                            ? progressLabel
-                            : isPlaying
-                              ? t('library.playing')
-                              : isLaunching
-                                ? t('library.launching')
-                                : needsRepair
-                                  ? t('library.repair')
-                                  : updateInfo
-                                    ? t('library.update')
-                                    : installation
-                                      ? t('library.play')
-                                      : job?.phase === 'failed'
-                                        ? t('library.retryInstall')
-                                        : t('library.install')}
-                      </button>
-                      {installation && isLocallyInstallable && (
-                        <button
-                          className="uninstall-action"
-                          disabled={isBusy || uninstallingSlug === game.slug}
-                          onClick={() => {
-                            setUninstallError(null);
-                            setUninstallSuccess(null);
-                            setUninstallTarget(game);
-                          }}
-                        >
-                          {uninstallingSlug === game.slug
-                            ? t('library.uninstalling')
-                            : t('library.uninstall')}
-                        </button>
-                      )}
-                      {job?.phase === 'failed' && job.error && (
-                        <p
-                          className="install-error"
-                          id={installFeedbackId}
-                          role="alert"
-                        >
-                          {t(distributionErrorKey(job.errorCode))}{' '}
-                          {t(
-                            job.retryable === false
-                              ? 'downloads.nonRetryableHelp'
-                              : 'downloads.failedHelp',
-                          )}
-                        </p>
-                      )}
-                      {launchErrors[game.slug] && (
-                        <p
-                          className="install-error"
-                          id={launchFeedbackId}
-                          role="alert"
-                        >
-                          {t('errors.launchFailed')}
-                        </p>
-                      )}
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          </>
+          <div className={view === 'list' ? 'library-list' : 'library-grid'}>
+            {games.map(({ game, date }) => (
+              <LibraryItem
+                key={game.libraryId}
+                game={game}
+                date={date}
+                job={progress[game.slug]}
+                installation={installed[game.slug]}
+                updateInfo={availableUpdates[game.slug]}
+                isLaunching={launchingSlug === game.slug}
+                isPlaying={Boolean(playing[game.slug])}
+                isUninstalling={uninstallingSlug === game.slug}
+                launchFailed={Boolean(launchErrors[game.slug])}
+                onAction={handleGameAction}
+                onUninstall={askToUninstall}
+              />
+            ))}
+          </div>
         )}
       </section>
       {uninstallTarget && (
@@ -562,3 +551,208 @@ export function LibraryPage({
     </>
   );
 }
+
+type LibraryItemProps = {
+  game: LibraryGame;
+  date: string | null;
+  job?: InstallationProgress;
+  installation?: InstalledGame;
+  updateInfo?: UpdateAvailability;
+  isLaunching: boolean;
+  isPlaying: boolean;
+  isUninstalling: boolean;
+  launchFailed: boolean;
+  onAction: (game: LibraryGame) => void;
+  onUninstall: (game: LibraryGame, trigger: HTMLButtonElement) => void;
+};
+
+const LibraryItem = memo(function LibraryItem({
+  game,
+  date,
+  job,
+  installation,
+  updateInfo,
+  isLaunching,
+  isPlaying,
+  isUninstalling,
+  launchFailed,
+  onAction,
+  onUninstall,
+}: LibraryItemProps) {
+  const { t, i18n } = useTranslation();
+  const [failedArt, setFailedArt] = useState<string>();
+  const cover = game.bannerUrl || game.iconUrl;
+  const needsRepair = installation?.status === 'REPAIR_NEEDED';
+  const isLocallyInstallable = canInstall(game);
+  const isBusy =
+    job &&
+    job.phase !== 'failed' &&
+    job.phase !== 'cancelled' &&
+    job.phase !== 'installed';
+  const actionKey = !isLocallyInstallable
+    ? 'library.localInstallUnavailable'
+    : isBusy && job
+      ? `downloads.${job.phase}`
+      : isPlaying
+        ? 'library.playing'
+        : isLaunching
+          ? 'library.launching'
+          : needsRepair
+            ? 'library.repair'
+            : updateInfo
+              ? 'library.update'
+              : installation
+                ? 'library.play'
+                : job?.phase === 'failed'
+                  ? 'library.retryInstall'
+                  : 'library.install';
+  const percent =
+    isBusy && job
+      ? Math.min(
+          100,
+          Math.max(
+            0,
+            Math.round(
+              (job.downloadedBytes / Math.max(job.totalBytes, 1)) * 100,
+            ),
+          ),
+        )
+      : null;
+  const status =
+    percent !== null
+      ? `${percent}%`
+      : needsRepair
+        ? t('library.repairNeeded')
+        : installation
+          ? `v${installation.version}`
+          : null;
+  const installFeedbackId = `install-feedback-${game.slug}`;
+  const launchFeedbackId = `launch-feedback-${game.slug}`;
+
+  const source = game.outlet
+    ? t('library.acquiredVia', { outlet: game.outlet.name })
+    : game.acquisitionType === 'GRANT'
+      ? t('library.granted')
+      : game.acquisitionType === 'MANIFOLD_STORE'
+        ? t('library.acquiredStore')
+        : t('library.acquiredManifold');
+  const uninstallLabel = t(
+    isUninstalling ? 'library.uninstalling' : 'library.uninstall',
+  );
+  return (
+    <article
+      className="library-card"
+      aria-labelledby={`game-title-${game.libraryId}`}
+    >
+      <div className="library-art">
+        {cover && failedArt !== cover ? (
+          <img
+            alt={t('library.artwork', { title: game.title })}
+            src={cover}
+            loading="lazy"
+            decoding="async"
+            onError={() => setFailedArt(cover)}
+          />
+        ) : (
+          <span aria-hidden="true">{Array.from(game.title)[0]}</span>
+        )}
+      </div>
+      <div className="library-identity">
+        <h2 id={`game-title-${game.libraryId}`}>{game.title}</h2>
+        <p>
+          {game.developerName}
+          {status && <strong className="library-status">{status}</strong>}
+        </p>
+      </div>
+      <div className="library-meta">
+        <span title={source}>{source}</span>
+        {date && <time dateTime={game.acquiredAt}>{date}</time>}
+      </div>
+      <div className="library-actions">
+        <button
+          type="button"
+          className={
+            actionKey === 'library.install'
+              ? 'library-install'
+              : 'library-action'
+          }
+          aria-describedby={
+            [
+              job?.phase === 'failed' && job.error ? installFeedbackId : null,
+              launchFailed ? launchFeedbackId : null,
+            ]
+              .filter(Boolean)
+              .join(' ') || undefined
+          }
+          disabled={isBusy || isLaunching || isPlaying || !isLocallyInstallable}
+          onClick={() => onAction(game)}
+        >
+          {actionKey === 'library.play' && <LibraryIcon name="play" />}
+          {t(actionKey)}
+        </button>
+        {installation && isLocallyInstallable && (
+          <button
+            type="button"
+            className="uninstall-action"
+            disabled={isBusy || isUninstalling}
+            aria-label={uninstallLabel}
+            title={uninstallLabel}
+            onClick={(event) => onUninstall(game, event.currentTarget)}
+          >
+            <LibraryIcon name="remove" />
+          </button>
+        )}
+      </div>
+      {updateInfo && !isBusy && (
+        <p className="update-summary">
+          {t('library.updateAvailable', {
+            version: updateInfo.targetVersion,
+          })}
+          {updateInfo.patchSizeBytes && (
+            <span>
+              {t('library.updatePatchDetails', {
+                size: new Intl.NumberFormat(i18n.language, {
+                  style: 'unit',
+                  unit: 'megabyte',
+                  maximumFractionDigits: 1,
+                }).format(Number(updateInfo.patchSizeBytes) / 1024 / 1024),
+                savings: updateInfo.savingsPercent ?? 0,
+              })}
+            </span>
+          )}
+        </p>
+      )}
+
+      {percent !== null && job && (
+        <div
+          className="library-progress"
+          role="progressbar"
+          aria-label={t('library.progressLabel', {
+            title: game.title,
+            phase: t(`downloads.${job.phase}`),
+          })}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+        >
+          <span style={{ transform: `scaleX(${percent / 100})` }} />
+        </div>
+      )}
+      {job?.phase === 'failed' && job.error && (
+        <p className="install-error" id={installFeedbackId} role="alert">
+          {t(distributionErrorKey(job.errorCode))}{' '}
+          {t(
+            job.retryable === false
+              ? 'downloads.nonRetryableHelp'
+              : 'downloads.failedHelp',
+          )}
+        </p>
+      )}
+      {launchFailed && (
+        <p className="install-error" id={launchFeedbackId} role="alert">
+          {t('errors.launchFailed')}
+        </p>
+      )}
+    </article>
+  );
+});

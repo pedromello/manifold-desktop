@@ -15,6 +15,7 @@ Object.defineProperty(navigator, 'clipboard', {
 
 afterEach(() => {
   cleanup();
+  localStorage.removeItem('manifold.downloadCharacters');
   vi.mocked(invoke).mockReset();
   vi.mocked(open).mockReset();
   writeText.mockReset();
@@ -95,4 +96,22 @@ it('shows localized retry guidance when preferences cannot be saved', async () =
   expect(
     await screen.findByText('Settings could not be saved. Try again.'),
   ).toBeInTheDocument();
+});
+
+it('enables characters by default and saves the switch independently of the install folder', async () => {
+  vi.mocked(invoke).mockResolvedValue({
+    installDirectory: null,
+    defaultInstallDirectory: 'C:/Games',
+  });
+  const { unmount } = render(<SettingsPage />);
+  const toggle = await screen.findByRole('switch', {
+    name: 'Download characters',
+  });
+  expect(toggle).toBeChecked();
+  fireEvent.click(toggle);
+  expect(toggle).not.toBeChecked();
+  expect(invoke).toHaveBeenCalledTimes(1);
+  unmount();
+  render(<SettingsPage />);
+  expect(await screen.findByRole('switch')).not.toBeChecked();
 });
