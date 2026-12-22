@@ -9,7 +9,7 @@ The integration source of truth is the Manifold website repository's [distributi
 3. Update the pinned upstream commit above and run the contract tests.
 4. Treat new API or manifest versions as explicit implementations; never silently accept them as v1.
 
-The native API root is `/api/v1`. Production uses `https://manifoldpowered.com`; development uses the website's conventional local origin, `http://localhost:3000`. Because upstream does not publish a canonical staging hostname, staging requires an explicit HTTPS `MANIFOLD_API_BASE_URL` origin. API calls, cookie-jar handling, downloads, installation, filesystem mutation, and game launching belong in narrow Rust commands. The WebView must not receive a generic HTTP client or the `session_id` cookie.
+The native API root is `/api/v1`. Production uses `https://www.manifoldpowered.com`; development uses the website's conventional local origin, `http://localhost:3000`. Because upstream does not publish a canonical staging hostname, staging requires an explicit HTTPS `MANIFOLD_API_BASE_URL` origin. API calls, cookie-jar handling, downloads, installation, filesystem mutation, and game launching belong in narrow Rust commands. The WebView must not receive a generic HTTP client or the `session_id` cookie.
 
 The backend is API-first and does not expose client-specific endpoint trees.
 Email login uses `/otp` and `/otp/sessions`. Google login uses the browser

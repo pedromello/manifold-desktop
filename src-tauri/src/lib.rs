@@ -16,7 +16,9 @@ mod pwr_inspector;
 const ENVIRONMENTS: [&str; 3] = ["development", "staging", "production"];
 const API_PATH: &str = "/api/v1";
 const DEVELOPMENT_API_ORIGIN: &str = "http://localhost:3000";
-const PRODUCTION_API_ORIGIN: &str = "https://manifoldpowered.com";
+// The apex returns 307. Use the canonical host directly for host-only cookies
+// and the Google exchange, which must never follow a redirect.
+const PRODUCTION_API_ORIGIN: &str = "https://www.manifoldpowered.com";
 const STORE_PAGE_SIZE: u8 = 12;
 const LIBRARY_PAGE_SIZE: u8 = 100;
 const CREDENTIAL_SERVICE: &str = "com.manifoldpowered.desktop";
@@ -1336,17 +1338,23 @@ mod tests {
     }
 
     #[test]
-    fn production_uses_the_shared_api_root() {
+    fn production_uses_the_canonical_host_for_google_and_session_restore() {
+        let base = api_base_url("production", None).unwrap();
+        assert_eq!(base.as_str(), "https://www.manifoldpowered.com/api/v1/");
         assert_eq!(
-            api_base_url("production", None).unwrap().as_str(),
-            "https://manifoldpowered.com/api/v1/"
+            base.join("/desktop/google").unwrap().as_str(),
+            "https://www.manifoldpowered.com/desktop/google"
+        );
+        assert_eq!(
+            base.join("sessions/google/desktop").unwrap().as_str(),
+            "https://www.manifoldpowered.com/api/v1/sessions/google/desktop"
         );
     }
 
     #[test]
     fn staging_credentials_and_installations_are_scoped_to_the_origin() {
         let prod = api_base_url("production", Some("https://staging.example.test")).unwrap();
-        assert_eq!(prod.as_str(), "https://manifoldpowered.com/api/v1/");
+        assert_eq!(prod.as_str(), "https://www.manifoldpowered.com/api/v1/");
         assert!(scope_for("production", &prod).is_none());
         let a = api_base_url("staging", Some("https://localhost:44328")).unwrap();
         let b = api_base_url("staging", Some("https://localhost:44329")).unwrap();
@@ -1384,7 +1392,7 @@ mod tests {
             "https://example.test?foo",
             "https://example.test/#fragment",
             PRODUCTION_API_ORIGIN,
-            "https://www.manifoldpowered.com",
+            "https://manifoldpowered.com",
         ] {
             assert!(api_base_url("staging", Some(origin)).is_err());
         }
