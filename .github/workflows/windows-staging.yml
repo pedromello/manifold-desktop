@@ -1,0 +1,83 @@
+name: Windows staging
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-staging.yml'
+      - 'src-tauri/tauri.staging.conf.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-staging-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  staging:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      VITE_APP_ENV: staging
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> src-tauri/target
+          shared-key: windows-staging
+
+      - run: npm ci --no-audit --no-fund
+      - run: npm run sidecar:prepare
+      - name: Test native sign-in on Windows with local peers
+        env:
+          MANIFOLD_API_BASE_URL: https://staging.example.test
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib google::tests
+
+      - name: Build staging app and NSIS installer
+        shell: pwsh
+        run: |
+          if ($env:VITE_APP_ENV -ne 'staging') { throw 'Expected staging' }
+          $config = (Resolve-Path 'src-tauri/tauri.staging.conf.json').Path
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --no-sign --config $config --bundles nsis -- --locked
+
+      - name: Collect portable app, installer and checksums
+        shell: pwsh
+        run: |
+          $root = 'src-tauri/target/release'
+          $installers = @(Get-ChildItem -Path "$root/bundle/nsis/*.exe" -File)
+          if ($installers.Count -ne 1) { throw 'Expected one staging installer' }
+          $out = New-Item -ItemType Directory -Path 'windows-staging'
+          $portable = New-Item -ItemType Directory -Path "$out/portable"
+          Copy-Item -LiteralPath $installers[0].FullName -Destination $out
+          Copy-Item -LiteralPath "$root/manifold-desktop.exe" -Destination "$portable/Manifold-Desktop-Staging.exe"
+          Copy-Item -LiteralPath 'src-tauri/resources/butler' -Recurse -Destination $portable
+          $licenses = New-Item -ItemType Directory -Path "$portable/licenses"
+          $vendor = 'src-tauri/vendor/butler/v15.30.0'
+          Copy-Item -LiteralPath "$vendor/LICENSE" -Destination "$licenses/butler-LICENSE"
+          Copy-Item -LiteralPath "$vendor/NOTICE.md" -Destination "$licenses/butler-NOTICE.md"
+          git rev-parse HEAD | Set-Content "$out/commit.txt" -Encoding ascii
+          $sums = foreach ($file in Get-ChildItem -LiteralPath $out -Recurse -File) {
+            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $path = [IO.Path]::GetRelativePath($out.FullName, $file.FullName).Replace('\', '/')
+            "$hash  $path"
+          }
+          $sums | Set-Content "$out/SHA256SUMS.txt" -Encoding ascii
+          $sums | Where-Object { $_ -like '*Manifold-Desktop-Staging.exe' } | Out-File $env:GITHUB_STEP_SUMMARY -Append
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manifold-desktop-windows-staging-${{ github.run_id }}-${{ github.run_attempt }}
+          path: windows-staging/
+          if-no-files-found: error
+          retention-days: 3
