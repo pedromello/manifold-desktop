@@ -32,6 +32,14 @@ export function AuthPanel({
   const [waiting, setWaiting] = useState(false);
   const pending = useRef(false);
   const googleButton = useRef<HTMLButtonElement>(null);
+  const restoreGoogleFocus = useRef(false);
+
+  useEffect(() => {
+    if (!waiting && error && restoreGoogleFocus.current) {
+      restoreGoogleFocus.current = false;
+      googleButton.current?.focus();
+    }
+  }, [error, waiting]);
 
   useEffect(
     () => () => {
@@ -65,7 +73,7 @@ export function AuthPanel({
                 : 'auth.googleInvalid',
         ),
       );
-      requestAnimationFrame(() => googleButton.current?.focus());
+      restoreGoogleFocus.current = true;
     } finally {
       pending.current = false;
       setWaiting(false);

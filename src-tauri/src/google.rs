@@ -141,7 +141,9 @@ async fn authenticate(
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|_| "network")?;
-    let exchange = base.join("sessions/google/desktop").map_err(|_| "invalid")?;
+    let exchange = base
+        .join("sessions/google/desktop")
+        .map_err(|_| "invalid")?;
     let response = client
         .post(exchange)
         .json(&serde_json::json!({"code": code, "state": state, "verifier": verifier}))

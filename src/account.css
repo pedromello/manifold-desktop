@@ -136,6 +136,12 @@
     gap: 14px;
   }
 }
+@media (max-height: 560px) {
+  .auth-panel:has(.form-notice.error) .auth-cartridges,
+  .offline-banner ~ .auth-page .auth-cartridges {
+    display: none;
+  }
+}
 @media (prefers-reduced-motion: no-preference) {
   .auth-switch button::after {
     transition:
