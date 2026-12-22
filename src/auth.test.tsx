@@ -1,5 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AuthPanel } from './auth';
 
@@ -75,7 +81,9 @@ it('accepts only the account returned by the native Google login', async () => {
   vi.mocked(invoke).mockResolvedValueOnce(account);
   const done = vi.fn();
   render(<AuthPanel onAuthenticated={done} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google' }));
+  const google = screen.getByRole('button', { name: 'Sign in with Google' });
+  expect(within(google).getByRole('presentation')).toHaveAttribute('alt', '');
+  fireEvent.click(google);
   await vi.waitFor(() => expect(done).toHaveBeenCalledWith(account));
   expect(invoke).toHaveBeenCalledWith('google_login');
 });

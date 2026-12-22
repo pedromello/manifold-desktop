@@ -1,4 +1,5 @@
 import cartridges from './assets/cartridges.webp';
+import googleLogo from './assets/google.svg';
 import { invoke } from '@tauri-apps/api/core';
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -273,10 +274,11 @@ export function AuthPanel({
             <button
               type="button"
               ref={googleButton}
-              className="secondary-action"
+              className="auth-google"
               disabled={busy}
               onClick={signInWithGoogle}
             >
+              <img src={googleLogo} width="20" height="20" alt="" />
               {t('auth.google')}
             </button>
             <label>
