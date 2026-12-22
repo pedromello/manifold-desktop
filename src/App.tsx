@@ -76,6 +76,7 @@ function AppShell() {
   const { t } = useTranslation();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
+  const [logoutWarning, setLogoutWarning] = useState(false);
   const [availableStudios, setStudios] = useState<PublisherStudio[] | null>(
     null,
   );
@@ -93,10 +94,17 @@ function AppShell() {
       setCheckingSession(false);
       return;
     }
+    let active = true;
     invoke<AuthUser | null>('current_user')
-      .then(setUser)
-      .catch(() => setUser(null))
-      .finally(() => setCheckingSession(false));
+      .catch(() => null)
+      .then((account) => {
+        if (!active) return;
+        setUser(account);
+        setCheckingSession(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -142,12 +150,24 @@ function AppShell() {
   }, []);
 
   async function handleLogout() {
+    if (checkingSession) return;
+    setCheckingSession(true);
+    setLogoutWarning(false);
     try {
       await invoke('logout');
+    } catch {
+      setLogoutWarning(true);
     } finally {
-      setUser(null);
+      expireSession();
+      setCheckingSession(false);
     }
   }
+
+  const checking = (
+    <div className="catalog-state" role="status">
+      {t('account.checking')}
+    </div>
+  );
 
   return (
     <div className="app-shell">
@@ -163,51 +183,57 @@ function AppShell() {
             {t('errors.offline')}
           </div>
         )}
+        {logoutWarning && !user && (
+          <div role="alert" className="offline-banner">
+            {t('account.logoutWarning')}
+          </div>
+        )}
         <Routes>
           <Route
             path="/"
             element={<StorePage query={storeQuery} onSearch={setStoreQuery} />}
           />
-          <Route
-            path="/library"
-            element={
-              <LibraryPage
-                user={user}
-                onAuthenticated={setUser}
-                onSessionExpired={expireSession}
-              />
-            }
-          />
-          <Route
-            path="/login"
-            element={
-              user ? (
-                <Navigate replace to="/library" />
-              ) : (
-                <AuthPanel onAuthenticated={setUser} />
-              )
-            }
-          />
-          <Route
-            path="/signup"
-            element={
-              user ? (
-                <Navigate replace to="/library" />
-              ) : (
-                <AuthPanel
-                  key="signup"
-                  initialMode="signup"
+          <Route element={checkingSession ? checking : <Outlet />}>
+            <Route
+              path="/library"
+              element={
+                <LibraryPage
+                  key={user?.id}
+                  user={user}
                   onAuthenticated={setUser}
+                  onSessionExpired={expireSession}
                 />
-              )
-            }
-          />
+              }
+            />
+            <Route
+              path="/login"
+              element={
+                user ? (
+                  <Navigate replace to="/library" />
+                ) : (
+                  <AuthPanel onAuthenticated={setUser} />
+                )
+              }
+            />
+            <Route
+              path="/signup"
+              element={
+                user ? (
+                  <Navigate replace to="/library" />
+                ) : (
+                  <AuthPanel
+                    key="signup"
+                    initialMode="signup"
+                    onAuthenticated={setUser}
+                  />
+                )
+              }
+            />
+          </Route>
           <Route
             element={
               checkingSession || (user && availableStudios === null) ? (
-                <div className="catalog-state" role="status">
-                  {t('account.checking')}
-                </div>
+                checking
               ) : user && studios.length > 0 ? (
                 <Outlet />
               ) : (

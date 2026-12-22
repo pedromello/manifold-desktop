@@ -18,7 +18,7 @@ npm run sidecar:prepare
 npm run tauri dev
 ```
 
-Use `npm run dev` for the browser-only frontend. The app defaults to `production` and the store catalog connects directly to `https://manifoldpowered.com/api/v1`. Other application environments can still be selected explicitly with one of:
+Use `npm run dev` for the browser-only frontend. The app defaults to `production` and the store catalog connects directly to `https://www.manifoldpowered.com/api/v1`. Other application environments can still be selected explicitly with one of:
 
 ```sh
 VITE_APP_ENV=development npm run tauri dev
@@ -26,7 +26,7 @@ MANIFOLD_API_BASE_URL=https://staging.example.com VITE_APP_ENV=staging npm run t
 VITE_APP_ENV=production npm run tauri build
 ```
 
-Only `development`, `staging`, and `production` are accepted. Production uses `https://manifoldpowered.com/api/v1`. Upstream does not define a staging hostname, so staging requires an explicit HTTPS origin in `MANIFOLD_API_BASE_URL`. Set `VITE_APP_ENV` in the build shell so both Cargo and Vite inherit it. The native build selects the environment. Rust validates the runtime origin before loading the session. Do not put secrets in Vite environment variables.
+Only `development`, `staging`, and `production` are accepted. Production uses `https://www.manifoldpowered.com/api/v1`. Upstream does not define a staging hostname, so staging requires an explicit HTTPS origin in `MANIFOLD_API_BASE_URL`. Set `VITE_APP_ENV` in the build shell so both Cargo and Vite inherit it. The native build selects the environment. Rust validates the runtime origin before loading the session. Do not put secrets in Vite environment variables.
 
 ### Isolated HTTPS staging
 

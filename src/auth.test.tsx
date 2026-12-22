@@ -1,5 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AuthPanel } from './auth';
 
@@ -65,3 +71,55 @@ it('clears a code when switching accounts and keeps the active mode accessible',
   expect(screen.getByLabelText('Email or username')).toHaveFocus();
   expect(screen.queryByDisplayValue('123456')).not.toBeInTheDocument();
 });
+
+it('accepts only the account returned by the native Google login', async () => {
+  const account = {
+    id: 'existing',
+    username: 'player',
+    email: 'player@example.test',
+  };
+  vi.mocked(invoke).mockResolvedValueOnce(account);
+  const done = vi.fn();
+  render(<AuthPanel onAuthenticated={done} />);
+  const google = screen.getByRole('button', { name: 'Sign in with Google' });
+  expect(within(google).getByRole('presentation')).toHaveAttribute('alt', '');
+  fireEvent.click(google);
+  await vi.waitFor(() => expect(done).toHaveBeenCalledWith(account));
+  expect(invoke).toHaveBeenCalledWith('google_login');
+});
+
+it.each(['network', 'invalid', 'expired', 'cancelled'])(
+  'restores OTP and retry after %s',
+  async (reason) => {
+    const done = vi.fn();
+    let reject!: (reason: string) => void;
+    vi.mocked(invoke)
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, fail) => {
+            reject = fail;
+          }),
+      )
+      .mockImplementationOnce(async () => {
+        reject(reason);
+      });
+    render(<AuthPanel onAuthenticated={done} />);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Sign in with Google' }),
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting');
+    if (reason === 'cancelled') {
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(invoke).toHaveBeenCalledWith('cancel_google');
+    } else reject(reason);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/try again/i);
+    expect(
+      screen.getByRole('button', { name: 'Send login code' }),
+    ).toBeEnabled();
+    expect(
+      screen.getByRole('button', { name: 'Sign in with Google' }),
+    ).toBeEnabled();
+    expect(done).not.toHaveBeenCalled();
+    vi.mocked(invoke).mockReset();
+  },
+);

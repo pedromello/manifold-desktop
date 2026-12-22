@@ -8,6 +8,7 @@ use std::{
 
 mod butler;
 pub mod debug;
+mod google;
 mod installer;
 pub mod publisher;
 mod pwr_inspector;
@@ -15,7 +16,9 @@ mod pwr_inspector;
 const ENVIRONMENTS: [&str; 3] = ["development", "staging", "production"];
 const API_PATH: &str = "/api/v1";
 const DEVELOPMENT_API_ORIGIN: &str = "http://localhost:3000";
-const PRODUCTION_API_ORIGIN: &str = "https://manifoldpowered.com";
+// The apex returns 307. Use the canonical host directly for host-only cookies
+// and the Google exchange, which must never follow a redirect.
+const PRODUCTION_API_ORIGIN: &str = "https://www.manifoldpowered.com";
 const STORE_PAGE_SIZE: u8 = 12;
 const LIBRARY_PAGE_SIZE: u8 = 100;
 const CREDENTIAL_SERVICE: &str = "com.manifoldpowered.desktop";
@@ -23,12 +26,16 @@ const CREDENTIAL_USER: &str = "session";
 
 pub(crate) struct ApiState {
     client: Mutex<Client>,
+    session_change: tokio::sync::Mutex<()>,
+    google_attempt: Mutex<Option<Arc<tokio::sync::Notify>>>,
 }
 
 impl ApiState {
     fn new() -> Result<Self, String> {
         Ok(Self {
-            client: Mutex::new(build_api_client()?),
+            client: Mutex::new(build_api_client(load_session_token())?),
+            session_change: tokio::sync::Mutex::new(()),
+            google_attempt: Mutex::new(None),
         })
     }
 
@@ -39,14 +46,13 @@ impl ApiState {
             .map_err(|_| "the Manifold API client is unavailable".into())
     }
 
-    fn clear_session(&self) -> Result<(), String> {
+    fn detach_session(&self) -> Result<Client, String> {
+        let anonymous = build_api_client(None)?;
         let mut client = self
             .client
             .lock()
             .map_err(|_| "the Manifold API client is unavailable".to_string())?;
-        delete_session_token();
-        *client = build_api_client()?;
-        Ok(())
+        Ok(std::mem::replace(&mut *client, anonymous))
     }
 }
 
@@ -70,16 +76,16 @@ fn save_session_token(token: &str) -> Result<(), String> {
         .map_err(|error| format!("could not save the session securely: {error}"))
 }
 
-fn delete_session_token() {
-    if let Ok(credential) = session_credential() {
-        let _ = credential.delete_credential();
-    }
+fn delete_session_token() -> Result<(), String> {
+    session_credential()?
+        .delete_credential()
+        .map_err(|_| "could not remove the saved session".into())
 }
 
-fn build_api_client() -> Result<Client, String> {
+fn build_api_client(token: Option<String>) -> Result<Client, String> {
     let base = configured_base()?;
     let cookie_jar = Arc::new(reqwest::cookie::Jar::default());
-    if let Some(token) = load_session_token() {
+    if let Some(token) = token {
         cookie_jar.add_cookie_str(
             &format!(
                 "session_id={token}; Path=/; HttpOnly{}",
@@ -754,6 +760,7 @@ async fn verify_otp(
     login: String,
     code: String,
 ) -> Result<AuthUser, String> {
+    let _change = state.session_change.try_lock().map_err(|_| "busy")?;
     let code = code.trim();
     if code.len() != 6 || !code.chars().all(|character| character.is_ascii_digit()) {
         return Err("Enter the 6-digit code from your email".into());
@@ -812,15 +819,27 @@ async fn create_account(
 
 #[tauri::command]
 async fn logout(state: tauri::State<'_, ApiState>) -> Result<(), String> {
-    let client = state.client()?;
-    let response = send(&client, client.delete(api_url("sessions")?)).await?;
+    end_session(&state, api_url("sessions")?, delete_session_token).await
+}
+
+async fn end_session(
+    state: &ApiState,
+    url: url::Url,
+    remove_saved: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let _change = state.session_change.try_lock().map_err(|_| "busy")?;
+    // Discard local access even if the server is unreachable. Only the detached
+    // client can send the old cookie to revoke the session.
+    let client = state.detach_session()?;
+    let removed = remove_saved();
+    let response = send(&client, client.delete(url)).await?;
     if !matches!(
         response.status(),
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
     ) {
         let _: serde_json::Value = api_json(response).await?;
     }
-    state.clear_session()
+    removed
 }
 
 #[tauri::command]
@@ -1328,6 +1347,8 @@ pub fn run() {
             current_user,
             request_otp,
             verify_otp,
+            google::google_login,
+            google::cancel_google,
             create_account,
             logout,
             list_library,
@@ -1395,17 +1416,23 @@ mod tests {
     }
 
     #[test]
-    fn production_uses_the_shared_api_root() {
+    fn production_uses_the_canonical_host_for_google_and_session_restore() {
+        let base = api_base_url("production", None).unwrap();
+        assert_eq!(base.as_str(), "https://www.manifoldpowered.com/api/v1/");
         assert_eq!(
-            api_base_url("production", None).unwrap().as_str(),
-            "https://manifoldpowered.com/api/v1/"
+            base.join("/desktop/google").unwrap().as_str(),
+            "https://www.manifoldpowered.com/desktop/google"
+        );
+        assert_eq!(
+            base.join("sessions/google/desktop").unwrap().as_str(),
+            "https://www.manifoldpowered.com/api/v1/sessions/google/desktop"
         );
     }
 
     #[test]
     fn staging_credentials_and_installations_are_scoped_to_the_origin() {
         let prod = api_base_url("production", Some("https://staging.example.test")).unwrap();
-        assert_eq!(prod.as_str(), "https://manifoldpowered.com/api/v1/");
+        assert_eq!(prod.as_str(), "https://www.manifoldpowered.com/api/v1/");
         assert!(scope_for("production", &prod).is_none());
         let a = api_base_url("staging", Some("https://localhost:44328")).unwrap();
         let b = api_base_url("staging", Some("https://localhost:44329")).unwrap();
@@ -1443,7 +1470,7 @@ mod tests {
             "https://example.test?foo",
             "https://example.test/#fragment",
             PRODUCTION_API_ORIGIN,
-            "https://www.manifoldpowered.com",
+            "https://manifoldpowered.com",
         ] {
             assert!(api_base_url("staging", Some(origin)).is_err());
         }

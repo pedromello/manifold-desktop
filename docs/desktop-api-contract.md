@@ -9,11 +9,12 @@ The integration source of truth is the Manifold website repository's [distributi
 3. Update the pinned upstream commit above and run the contract tests.
 4. Treat new API or manifest versions as explicit implementations; never silently accept them as v1.
 
-The native API root is `/api/v1`. Production uses `https://manifoldpowered.com`; development uses the website's conventional local origin, `http://localhost:3000`. Because upstream does not publish a canonical staging hostname, staging requires an explicit HTTPS `MANIFOLD_API_BASE_URL` origin. API calls, cookie-jar handling, downloads, installation, filesystem mutation, and game launching belong in narrow Rust commands. The WebView must not receive a generic HTTP client or the `session_id` cookie.
+The native API root is `/api/v1`. Production uses `https://www.manifoldpowered.com`; development uses the website's conventional local origin, `http://localhost:3000`. Because upstream does not publish a canonical staging hostname, staging requires an explicit HTTPS `MANIFOLD_API_BASE_URL` origin. API calls, cookie-jar handling, downloads, installation, filesystem mutation, and game launching belong in narrow Rust commands. The WebView must not receive a generic HTTP client or the `session_id` cookie.
 
 The backend is API-first and does not expose client-specific endpoint trees.
-Authentication reuses `/otp`, `/otp/sessions`, and `/sessions`; catalog and
-ownership reuse `/games` and `/library`; release distribution uses general
+Email login uses `/otp` and `/otp/sessions`. Google login uses the browser
+and `/sessions/google/desktop`. Both use `/sessions` for logout. Catalog and
+ownership reuse `/games` and `/library`. Release distribution uses general
 `/games/:slug/releases`, `/releases`, and `/artifacts` resources.
 
 Catalog game responses are mode-aware. The desktop accepts a nullable local
@@ -23,16 +24,24 @@ they may show the captured Steam offer and an HTTPS Steam link, but they must
 never be presented as free, locally purchasable, downloadable, installable, or
 manageable. A missing external amount means the Steam price is unavailable.
 
-Authentication uses the existing passwordless OTP sequence. A narrow Rust
-command requests the one-time code, another verifies it, and the native HTTP
-layer retains the secure, HTTP-only cookie returned by the backend. Later
-authenticated commands reuse that cookie and logout clears it after the server
-revokes the session. Direct WebView requests are intentionally excluded to
-avoid cross-origin, CSP, SameSite, and platform-specific WebView cookie
-behavior.
+## Authentication
 
-API v1's existing session response also contains the opaque token for backward
-compatibility. Rust must treat that field as a credential, discard it after the
-cookie jar accepts `Set-Cookie`, and never return it through IPC.
+Email OTP remains available on Login and Library. For Google, Rust opens
+`/desktop/google` in the default browser with a random state, an S256 challenge
+and an ephemeral loopback port. The verifier stays in Rust. Only the website
+interacts with the identity provider and handles explicit OTP linking.
 
-The planned MVP sequence is OTP request, OTP verification and cookie-session creation, library listing for a `Platform`/`Architecture` target, compatible-release resolution, manifest retrieval, download authorization, resumable native download, and hash verification. This initial scaffold only establishes the versioned contract and target vocabulary; it does not pretend that placeholder screens implement those security-sensitive operations.
+The listener accepts the matching return at `http://127.0.0.1:{port}/callback`
+for up to five minutes. The website issues a single-use code valid for
+60 seconds. Rust exchanges the code, state and verifier at
+`POST /api/v1/sessions/google/desktop` without following redirects. It checks
+the 201 session response against the `session_id` cookie and the account ID
+from `GET /api/v1/user` before adopting the client.
+
+Rust owns the cookie jar and persists the session token in the OS credential
+store. The WebView receives only the account fields. On logout, Rust detaches
+the authenticated client and attempts both local credential removal and
+server revocation. Keep login URLs, cookies and tokens out of logs.
+
+See the [website handoff contract](https://github.com/pedromello/manifoldpowered.com/blob/5763a7030e46c29aba8b0a6d0e2abcfa316cf692/docs/desktop-google-login.md)
+and the [release checks](release-process.md#google-sign-in).

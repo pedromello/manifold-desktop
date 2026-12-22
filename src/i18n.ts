@@ -39,6 +39,8 @@ const resources = {
         settingsFor: 'Configurações de {{username}}',
         signIn: 'Entrar',
         signOut: 'Sair',
+        logoutWarning:
+          'Não foi possível confirmar o encerramento da sessão. Confira a conexão e o acesso ao cofre de credenciais.',
       },
       store: {
         searchLabel: 'Buscar jogos',
@@ -231,6 +233,16 @@ const resources = {
         },
       },
       auth: {
+        google: 'Entrar com Google',
+        googleWaiting: 'Aguardando a conclusão do login no navegador…',
+        googleCancel: 'Cancelar',
+        googleCancelled:
+          'Login cancelado. Tente novamente ou use o código por e-mail.',
+        googleExpired: 'O tempo para entrar expirou. Tente novamente.',
+        googleNetwork:
+          'Não foi possível conectar. Verifique a conexão e tente novamente.',
+        googleInvalid:
+          'Retorno inválido ou expirado. Tente novamente ou use o código por e-mail.',
         eyebrow: 'UMA CONTA · TODAS AS OUTLETS',
         signIn: 'Entrar',
         createAccount: 'Criar conta',
@@ -240,8 +252,7 @@ const resources = {
         createIntro:
           'Escolha um nome de usuário. Você vai receber um e-mail para ativar a conta.',
         codeIntro: 'Digite o código de 6 dígitos enviado para {{login}}.',
-        signInIntro:
-          'Use seu e-mail ou nome de usuário para receber um código de acesso.',
+        signInIntro: 'Entre com o Google ou receba um código por e-mail.',
         modeLabel: 'Modo de autenticação',
         username: 'Nome de usuário',
         usernameHelp: '3–30 letras ou números, sem espaços.',
@@ -480,6 +491,8 @@ const resources = {
         settingsFor: 'Settings for {{username}}',
         signIn: 'Sign in',
         signOut: 'Sign out',
+        logoutWarning:
+          'Could not confirm sign-out. Check your connection and access to the credential store.',
       },
       store: {
         searchLabel: 'Search games',
@@ -667,6 +680,15 @@ const resources = {
         },
       },
       auth: {
+        google: 'Sign in with Google',
+        googleWaiting: 'Waiting for sign-in to finish in your browser…',
+        googleCancel: 'Cancel',
+        googleCancelled: 'Sign-in cancelled. Try again or use an email code.',
+        googleExpired: 'Sign-in timed out. Try again.',
+        googleNetwork:
+          'Could not connect. Check your connection and try again.',
+        googleInvalid:
+          'Invalid or expired response. Try again or use an email code.',
         eyebrow: 'ONE ACCOUNT · EVERY OUTLET',
         signIn: 'Sign in',
         createAccount: 'Create account',
@@ -676,7 +698,7 @@ const resources = {
         createIntro:
           'Choose a username. We’ll send you an email to activate your account.',
         codeIntro: 'Enter the 6-digit code sent for {{login}}.',
-        signInIntro: 'Enter your email or username to receive a sign-in code.',
+        signInIntro: 'Use Google or get a sign-in code by email.',
         modeLabel: 'Authentication mode',
         username: 'Username',
         usernameHelp: '3–30 letters or numbers, without spaces.',
