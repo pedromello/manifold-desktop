@@ -231,6 +231,16 @@ const resources = {
         },
       },
       auth: {
+        google: 'Entrar com Google',
+        googleWaiting: 'Aguardando a conclusão do login no navegador…',
+        googleCancel: 'Cancelar',
+        googleCancelled:
+          'Login cancelado. Tente novamente ou use o código por e-mail.',
+        googleExpired: 'O tempo para entrar expirou. Tente novamente.',
+        googleNetwork:
+          'Não foi possível conectar. Verifique a conexão e tente novamente.',
+        googleInvalid:
+          'Retorno inválido ou expirado. Tente novamente ou use o código por e-mail.',
         eyebrow: 'UMA CONTA · TODAS AS OUTLETS',
         signIn: 'Entrar',
         createAccount: 'Criar conta',
@@ -663,6 +673,15 @@ const resources = {
         },
       },
       auth: {
+        google: 'Sign in with Google',
+        googleWaiting: 'Waiting for sign-in to finish in your browser…',
+        googleCancel: 'Cancel',
+        googleCancelled: 'Sign-in cancelled. Try again or use an email code.',
+        googleExpired: 'Sign-in timed out. Try again.',
+        googleNetwork:
+          'Could not connect. Check your connection and try again.',
+        googleInvalid:
+          'Invalid or expired response. Try again or use an email code.',
         eyebrow: 'ONE ACCOUNT · EVERY OUTLET',
         signIn: 'Sign in',
         createAccount: 'Create account',

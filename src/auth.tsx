@@ -1,6 +1,6 @@
 import cartridges from './assets/cartridges.webp';
 import { invoke } from '@tauri-apps/api/core';
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 export type AuthUser = {
@@ -29,6 +29,49 @@ export function AuthPanel({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [resendIn, setResendIn] = useState(0);
+  const [waiting, setWaiting] = useState(false);
+  const pending = useRef(false);
+  const googleButton = useRef<HTMLButtonElement>(null);
+
+  useEffect(
+    () => () => {
+      if (pending.current) {
+        pending.current = false;
+        void invoke('cancel_google').catch(() => {});
+      }
+    },
+    [],
+  );
+
+  async function signInWithGoogle() {
+    if (busy || pending.current) return;
+    pending.current = true;
+    setWaiting(true);
+    setBusy(true);
+    setError(null);
+    try {
+      const user = await invoke<AuthUser>('google_login');
+      if (pending.current) onAuthenticated(user);
+    } catch (reason) {
+      if (!pending.current) return;
+      setError(
+        t(
+          reason === 'cancelled'
+            ? 'auth.googleCancelled'
+            : reason === 'expired'
+              ? 'auth.googleExpired'
+              : reason === 'network'
+                ? 'auth.googleNetwork'
+                : 'auth.googleInvalid',
+        ),
+      );
+      requestAnimationFrame(() => googleButton.current?.focus());
+    } finally {
+      pending.current = false;
+      setWaiting(false);
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (step !== 'code' || resendIn <= 0) return;
@@ -49,6 +92,7 @@ export function AuthPanel({
 
   async function requestCode(event?: FormEvent) {
     event?.preventDefault();
+    if (busy) return;
     setError(null);
     setSuccess(null);
     setBusy(true);
@@ -195,8 +239,32 @@ export function AuthPanel({
               {busy ? t('auth.creating') : t('auth.createAccount')}
             </button>
           </form>
+        ) : waiting ? (
+          <div className="auth-form">
+            <p role="status">{t('auth.googleWaiting')}</p>
+            <button
+              type="button"
+              autoFocus
+              onClick={() =>
+                void invoke('cancel_google').catch(() =>
+                  setError(t('auth.googleInvalid')),
+                )
+              }
+            >
+              {t('auth.googleCancel')}
+            </button>
+          </div>
         ) : step === 'login' ? (
           <form className="auth-form" onSubmit={requestCode}>
+            <button
+              type="button"
+              ref={googleButton}
+              className="auth-primary"
+              disabled={busy}
+              onClick={signInWithGoogle}
+            >
+              {t('auth.google')}
+            </button>
             <label>
               <span>{t('auth.emailOrUsername')}</span>
               <input

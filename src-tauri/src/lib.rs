@@ -8,6 +8,7 @@ use std::{
 
 mod butler;
 pub mod debug;
+mod google;
 mod installer;
 pub mod publisher;
 mod pwr_inspector;
@@ -1253,6 +1254,8 @@ pub fn run() {
             current_user,
             request_otp,
             verify_otp,
+            google::google_login,
+            google::cancel_google,
             create_account,
             logout,
             list_library,
