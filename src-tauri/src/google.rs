@@ -9,7 +9,12 @@ use tokio::{
 };
 
 type Failure = &'static str;
-static ACTIVE: Mutex<Option<Arc<Notify>>> = Mutex::new(None);
+
+#[derive(Deserialize)]
+struct DesktopSession {
+    token: String,
+    user_id: String,
+}
 
 fn nonce() -> Result<String, Failure> {
     let mut bytes = [0; 32];
@@ -45,9 +50,9 @@ async fn receive(mut socket: TcpStream, state: &str, port: u16) -> Result<String
     let reader = BufReader::new((&mut socket).take(16384));
     let mut lines = reader.lines();
     let request = lines.next_line().await.map_err(|_| "invalid")?;
+    let request = request.ok_or("empty")?;
     let target = request
-        .as_deref()
-        .and_then(|line| line.strip_prefix("GET "))
+        .strip_prefix("GET ")
         .and_then(|line| line.strip_suffix(" HTTP/1.1"))
         .ok_or("invalid")?;
     let mut host = false;
@@ -98,7 +103,10 @@ fn open_browser(url: &url::Url) -> Result<(), Failure> {
     Ok(())
 }
 
-async fn authenticate() -> Result<(Client, SessionApiResponse, AuthUser), Failure> {
+async fn authenticate(
+    base: &url::Url,
+    open: impl FnOnce(&url::Url) -> Result<(), Failure>,
+) -> Result<(Client, DesktopSession, AuthUser), Failure> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|_| "network")?;
@@ -106,18 +114,19 @@ async fn authenticate() -> Result<(Client, SessionApiResponse, AuthUser), Failur
     let state = nonce()?;
     let verifier = nonce()?;
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-    let mut url = configured_base()
-        .map_err(|_| "invalid")?
-        .join("/desktop/google")
-        .map_err(|_| "invalid")?;
+    let mut url = base.join("/desktop/google").map_err(|_| "invalid")?;
     url.query_pairs_mut()
         .append_pair("state", &state)
         .append_pair("challenge", &challenge)
         .append_pair("port", &port.to_string());
-    open_browser(&url)?;
+    open(&url)?;
     let code = loop {
         let (socket, _) = listener.accept().await.map_err(|_| "network")?;
         if let Ok(result) = timeout(Duration::from_secs(3), receive(socket, &state, port)).await {
+            // A browser can close a speculative connection without a request.
+            if result == Err("empty") {
+                continue;
+            }
             break result?;
         }
     };
@@ -128,11 +137,13 @@ async fn authenticate() -> Result<(Client, SessionApiResponse, AuthUser), Failur
         .map_err(|_| "network")?
         .redirect(reqwest::redirect::Policy::none())
         .cookie_store(true)
+        .user_agent(concat!("Manifold-Desktop/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|_| "network")?;
+    let exchange = base.join("sessions/google/desktop").map_err(|_| "invalid")?;
     let response = client
-        .post(api_url("sessions/google/desktop").map_err(|_| "invalid")?)
+        .post(exchange)
         .json(&serde_json::json!({"code": code, "state": state, "verifier": verifier}))
         .send()
         .await
@@ -144,28 +155,40 @@ async fn authenticate() -> Result<(Client, SessionApiResponse, AuthUser), Failur
             "invalid"
         });
     }
-    let cookie = response
-        .cookies()
-        .find(|cookie| cookie.name() == "session_id")
-        .ok_or("invalid")?
-        .value()
-        .to_owned();
-    let session: SessionApiResponse = response.json().await.map_err(|_| "invalid")?;
+    let cookie = {
+        let mut cookies = response.cookies().filter(|c| c.name() == "session_id");
+        let token = cookies.next().ok_or("invalid")?.value().to_owned();
+        if cookies.next().is_some() {
+            return Err("invalid");
+        }
+        token
+    };
+    let session: DesktopSession = response.json().await.map_err(|_| "invalid")?;
     if session.token.is_empty() || cookie != session.token {
         return Err("invalid");
     }
     let response = client
-        .get(api_url("user").map_err(|_| "invalid")?)
+        .get(base.join("user").map_err(|_| "invalid")?)
         .send()
         .await
         .map_err(|_| "network")?;
-    let user = api_json(response).await.map_err(|_| "invalid")?;
+    if response.status().is_server_error() {
+        return Err("network");
+    }
+    let user: AuthUser = api_json(response).await.map_err(|_| "invalid")?;
+    if session.user_id.is_empty() || session.user_id != user.id {
+        return Err("invalid");
+    }
     Ok((client, session, user))
 }
 
 #[tauri::command]
-pub(super) fn cancel_google() {
-    if let Ok(mut active) = ACTIVE.lock() {
+pub(super) fn cancel_google(state: tauri::State<'_, ApiState>) {
+    cancel(&state);
+}
+
+fn cancel(state: &ApiState) {
+    if let Ok(mut active) = state.google_attempt.lock() {
         if let Some(sender) = active.take() {
             sender.notify_one();
         }
@@ -177,48 +200,43 @@ pub(super) async fn google_login(
     state: tauri::State<'_, ApiState>,
     window: tauri::Window,
 ) -> Result<AuthUser, Failure> {
+    let base = configured_base().map_err(|_| "invalid")?;
+    let result = login(&state, &base, open_browser, save_session_token).await;
+    if !matches!(result, Err("busy")) {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    result
+}
+
+async fn login(
+    state: &ApiState,
+    base: &url::Url,
+    open: impl FnOnce(&url::Url) -> Result<(), Failure>,
+    save: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<AuthUser, Failure> {
+    let _change = state.session_change.try_lock().map_err(|_| "busy")?;
     let cancelled = Arc::new(Notify::new());
     {
-        let mut active = ACTIVE.lock().map_err(|_| "invalid")?;
-        if active.is_some() {
-            return Err("busy");
-        }
+        let mut active = state.google_attempt.lock().map_err(|_| "invalid")?;
         *active = Some(cancelled.clone());
     }
+    let attempt = authenticate(base, open);
     let result = tokio::select! {
         biased;
         _ = cancelled.notified() => return Err("cancelled"),
-        result = timeout(Duration::from_secs(300), authenticate()) => result.unwrap_or(Err("expired")),
+        result = timeout(Duration::from_secs(300), attempt) => result.unwrap_or(Err("expired")),
     };
-    let mut active = ACTIVE.lock().map_err(|_| "invalid")?;
-    if !active.as_ref().is_some_and(|a| Arc::ptr_eq(a, &cancelled)) {
+    let mut active = state.google_attempt.lock().map_err(|_| "invalid")?;
+    if active.take().is_none() {
         return Err("cancelled");
     }
-    *active = None;
-    let _ = window.set_focus();
     let (client, session, user) = result?;
     let mut current = state.client.lock().map_err(|_| "invalid")?;
-    save_session_token(&session.token).map_err(|_| "invalid")?;
+    save(&session.token).map_err(|_| "invalid")?;
     *current = client;
     Ok(user)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn binds_return_to_attempt() {
-        let state = nonce().unwrap();
-        let code = nonce().unwrap();
-        let path = format!("/callback?state={state}&code={code}");
-        assert_eq!(callback(&path, &state), Ok(code));
-        assert_eq!(callback(&path, "another"), Err("invalid"));
-        assert_eq!(callback(&format!("{path}&code=x"), &state), Err("invalid"));
-        assert_eq!(callback("/callback?state=a&code=x", "a"), Err("invalid"));
-        assert_eq!(
-            callback("/callback?error=access_denied&state=a", "a"),
-            Err("cancelled")
-        );
-    }
-}
+mod tests;

@@ -242,7 +242,13 @@ export function AuthPanel({
         ) : waiting ? (
           <div className="auth-form">
             <p role="status">{t('auth.googleWaiting')}</p>
+            {error && (
+              <p className="form-notice error" role="alert">
+                {error}
+              </p>
+            )}
             <button
+              className="secondary-action"
               type="button"
               autoFocus
               onClick={() =>
@@ -259,7 +265,7 @@ export function AuthPanel({
             <button
               type="button"
               ref={googleButton}
-              className="auth-primary"
+              className="secondary-action"
               disabled={busy}
               onClick={signInWithGoogle}
             >
