@@ -806,6 +806,7 @@ it('combines accent-insensitive search, installation filters and sorting locally
     </MemoryRouter>,
   );
   await screen.findByRole('button', { name: 'Play' });
+  await screen.findByRole('button', { name: 'Install' });
   const titles = () =>
     screen.queryAllByRole('heading', { level: 2 }).map((h) => h.textContent);
   expect(titles()).toEqual(['Órbita', 'Capyvarias']);
@@ -866,9 +867,11 @@ it('blocks installation while checking and after a missing compatible release', 
   expect(
     await screen.findByRole('button', { name: 'Checking release…' }),
   ).toBeDisabled();
-  expect(invoke).toHaveBeenCalledWith('resolve_latest_release', {
-    gameSlug: ownedGame.slug,
-  });
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith('resolve_latest_release', {
+      gameSlug: ownedGame.slug,
+    }),
+  );
   rejectRelease({ code: 'NO_COMPATIBLE_RELEASE' });
   const button = await screen.findByRole('button', {
     name: 'Release unavailable',
