@@ -949,7 +949,17 @@ async fn latest_compatible_release(
     let response = send(client, client.get(release_url))
         .await
         .map_err(DistributionError::service_unavailable)?;
-    distribution_api_json(response).await
+    let release: installer::ReleaseSummary = distribution_api_json(response).await?;
+    if release.target.platform != platform || release.target.architecture != architecture {
+        return Err(DistributionError {
+            code: "NO_COMPATIBLE_RELEASE".into(),
+            message: "Release does not match the requested target".into(),
+            retryable: false,
+        });
+    }
+    validate_api_identifier(&release.id)?;
+    validate_api_identifier(&release.artifact_id)?;
+    Ok(release)
 }
 
 #[tauri::command]

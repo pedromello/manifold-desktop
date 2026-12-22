@@ -126,6 +126,7 @@ export function LibraryPage({
 }: LibraryPageProps) {
   const { t, i18n } = useTranslation();
   const {
+    adapter,
     availableUpdates,
     checkForUpdates,
     install,
@@ -217,6 +218,43 @@ export function LibraryPage({
     };
   }, [onSessionExpired, user, version]);
 
+  const [checks, setChecks] = useState<{
+    catalog: typeof catalog;
+    installed: typeof installed;
+    results: Map<LibraryGame, boolean>;
+  }>();
+  const availability =
+    checks && checks.catalog === catalog && checks.installed === installed
+      ? checks.results
+      : undefined;
+
+  useEffect(() => {
+    let active = true;
+    const pending =
+      catalog?.games.filter(
+        (game) =>
+          canInstall(game) && installed[game.slug]?.status !== 'INSTALLED',
+      ) ?? [];
+    const results = new Map<LibraryGame, boolean>();
+    async function checkNext() {
+      while (active) {
+        const game = pending.shift();
+        if (!game) return;
+        const available = await adapter.latest(game.slug).then(
+          () => true,
+          () => false,
+        );
+        if (!active) return;
+        results.set(game, available);
+        setChecks({ catalog, installed, results: new Map(results) });
+      }
+    }
+    for (let i = 0; i < 4; i++) void checkNext();
+    return () => {
+      active = false;
+    };
+  }, [adapter, catalog, installed]);
+
   const sortedGames = useMemo(() => {
     if (!catalog?.games.length) return [];
     const formatDate = new Intl.DateTimeFormat(i18n.language, {
@@ -256,14 +294,14 @@ export function LibraryPage({
         case 'installed':
           return Boolean(installed[game.slug]);
         case 'installable':
-          return !installed[game.slug] && canInstall(game);
+          return !installed[game.slug] && availability?.get(game);
         case 'updates':
           return Boolean(availableUpdates[game.slug]) && canInstall(game);
         default:
           return true;
       }
     });
-  }, [sortedGames, query, filter, installed, availableUpdates]);
+  }, [sortedGames, query, filter, installed, availability, availableUpdates]);
 
   function refreshLibrary() {
     setVersion((value) => value + 1);
@@ -325,10 +363,19 @@ export function LibraryPage({
       if (installation && updateInfo && !needsRepair) {
         await update(game.slug, game.title, game.bannerUrl || game.iconUrl);
       } else {
+        if (!availability?.get(game)) return;
         await install(game.slug, game.title, game.bannerUrl || game.iconUrl);
       }
     },
-    [installed, availableUpdates, playing, launch, update, install],
+    [
+      installed,
+      availability,
+      availableUpdates,
+      playing,
+      launch,
+      update,
+      install,
+    ],
   );
 
   if (!user) return <AuthPanel onAuthenticated={onAuthenticated} />;
@@ -484,6 +531,7 @@ export function LibraryPage({
             {games.map(({ game, date }) => (
               <LibraryItem
                 key={game.libraryId}
+                available={availability?.get(game)}
                 game={game}
                 date={date}
                 job={progress[game.slug]}
@@ -553,6 +601,7 @@ export function LibraryPage({
 }
 
 type LibraryItemProps = {
+  available: boolean | undefined;
   game: LibraryGame;
   date: string | null;
   job?: InstallationProgress;
@@ -567,6 +616,7 @@ type LibraryItemProps = {
 };
 
 const LibraryItem = memo(function LibraryItem({
+  available,
   game,
   date,
   job,
@@ -589,23 +639,28 @@ const LibraryItem = memo(function LibraryItem({
     job.phase !== 'failed' &&
     job.phase !== 'cancelled' &&
     job.phase !== 'installed';
+  const blocked = (!installation || needsRepair) && !available;
   const actionKey = !isLocallyInstallable
     ? 'library.localInstallUnavailable'
     : isBusy && job
       ? `downloads.${job.phase}`
-      : isPlaying
-        ? 'library.playing'
-        : isLaunching
-          ? 'library.launching'
-          : needsRepair
-            ? 'library.repair'
-            : updateInfo
-              ? 'library.update'
-              : installation
-                ? 'library.play'
-                : job?.phase === 'failed'
-                  ? 'library.retryInstall'
-                  : 'library.install';
+      : blocked
+        ? available === false
+          ? 'library.releaseUnavailable'
+          : 'library.checkingRelease'
+        : isPlaying
+          ? 'library.playing'
+          : isLaunching
+            ? 'library.launching'
+            : needsRepair
+              ? 'library.repair'
+              : updateInfo
+                ? 'library.update'
+                : installation
+                  ? 'library.play'
+                  : job?.phase === 'failed'
+                    ? 'library.retryInstall'
+                    : 'library.install';
   const percent =
     isBusy && job
       ? Math.min(
@@ -684,7 +739,13 @@ const LibraryItem = memo(function LibraryItem({
               .filter(Boolean)
               .join(' ') || undefined
           }
-          disabled={isBusy || isLaunching || isPlaying || !isLocallyInstallable}
+          disabled={
+            blocked ||
+            isBusy ||
+            isLaunching ||
+            isPlaying ||
+            !isLocallyInstallable
+          }
           onClick={() => onAction(game)}
         >
           {actionKey === 'library.play' && <LibraryIcon name="play" />}

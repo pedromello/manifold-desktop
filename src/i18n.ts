@@ -337,6 +337,8 @@ const resources = {
         uninstallFailed:
           'Não foi possível desinstalar o jogo. Tente novamente.',
         unavailableBuild: 'Versão para Windows ainda indisponível',
+        checkingRelease: 'Verificando versão…',
+        releaseUnavailable: 'Versão indisponível',
         localInstallUnavailable: 'Sem download pela Manifold',
         progressLabel: '{{title}}: {{phase}}',
       },
@@ -763,6 +765,8 @@ const resources = {
         uninstallNotInstalled: 'This game is no longer installed.',
         uninstallFailed: 'The game could not be uninstalled. Try again.',
         unavailableBuild: 'Windows build not available yet',
+        checkingRelease: 'Checking release…',
+        releaseUnavailable: 'Release unavailable',
         localInstallUnavailable: 'No Manifold download',
         progressLabel: '{{title}}: {{phase}}',
       },

@@ -42,6 +42,7 @@ const plan = {
 
 it('resolves a contract-compatible fixture through the distribution adapter', async () => {
   const adapter = createFixtureDistributionAdapter({ capyvarias: plan });
+  await expect(adapter.latest('capyvarias')).resolves.toEqual(plan.release);
   await expect(adapter.resolve('capyvarias')).resolves.toEqual(plan);
 });
 
@@ -65,3 +66,24 @@ it('rejects manifest path traversal before native installation starts', () => {
     }),
   ).toThrow(/traverse/);
 });
+
+it.each([
+  { target: { platform: 'LINUX', architecture: 'X86_64' } },
+  { target: { platform: 'WINDOWS', architecture: 'AARCH64' } },
+  { artifact_id: 'invalid' },
+  { manifest_schema_version: '2' },
+  { sha256: 'invalid' },
+  { release_number: 0 },
+])(
+  'rejects invalid release data %j before and during install',
+  async (invalid) => {
+    const adapter = createFixtureDistributionAdapter({
+      capyvarias: {
+        ...plan,
+        release: { ...plan.release, ...invalid } as typeof plan.release,
+      },
+    });
+    await expect(adapter.latest('capyvarias')).rejects.toThrow();
+    await expect(adapter.resolve('capyvarias')).rejects.toThrow();
+  },
+);
