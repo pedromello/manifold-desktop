@@ -145,6 +145,7 @@ export function normalizeUninstallFailure(reason: unknown): UninstallFailure {
 }
 
 type InstallationContextValue = {
+  adapter: DistributionAdapter;
   progress: Record<string, DownloadJob>;
   installed: Record<string, InstalledGame>;
   playing: Record<string, boolean>;
@@ -529,6 +530,7 @@ export function InstallationProvider({
 
   const value = useMemo(
     () => ({
+      adapter,
       progress,
       installed,
       playing,
@@ -542,6 +544,7 @@ export function InstallationProvider({
       checkForUpdates,
     }),
     [
+      adapter,
       availableUpdates,
       cancel,
       checkForUpdates,

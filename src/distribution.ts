@@ -9,10 +9,16 @@ import {
 } from './contracts/desktop-v1';
 import type { ReleaseSummary, UpdatePlan } from './contracts/desktop-v1';
 
+const windowsReleaseSchema = releaseSummarySchema.refine(
+  ({ target }) =>
+    target.platform === 'WINDOWS' && target.architecture === 'X86_64',
+  'Expected a Windows x64 release',
+);
+
 export const distributionPlanSchema = z
   .object({
     game_slug: z.string().min(1),
-    release: releaseSummarySchema,
+    release: windowsReleaseSchema,
     manifest: installManifestSchema,
     download: downloadAuthorizationSchema,
   })
@@ -68,7 +74,7 @@ export const productionDistributionAdapter: DistributionAdapter = {
     const response = await invoke<unknown>('resolve_latest_release', {
       gameSlug,
     });
-    return releaseSummarySchema.parse(response);
+    return windowsReleaseSchema.parse(response);
   },
   async resolve(gameSlug) {
     const response = await invoke<unknown>('resolve_install_plan', {
@@ -97,7 +103,7 @@ export function createFixtureDistributionAdapter(
     async latest(gameSlug) {
       const plan = plans[gameSlug];
       if (!plan) throw new Error(`No distribution fixture for ${gameSlug}`);
-      return releaseSummarySchema.parse(plan.release);
+      return windowsReleaseSchema.parse(plan.release);
     },
     async resolve(gameSlug) {
       const plan = plans[gameSlug];

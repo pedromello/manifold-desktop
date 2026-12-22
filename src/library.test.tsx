@@ -68,31 +68,36 @@ const installedGame = {
 };
 
 it('shows owned games with their acquisition outlet', async () => {
-  vi.mocked(invoke).mockResolvedValue({
-    total: 1,
-    games: [
-      {
-        libraryId: 'library-1',
-        id: 'game-1',
-        slug: 'capyvarias',
-        title: 'Capyvarias',
-        description: 'Cozy colony game',
-        developerName: 'Piebox',
-        bannerUrl: null,
-        iconUrl: null,
-        acquiredAt: '2026-08-12T12:00:00.000Z',
-        outlet: {
-          id: 'outlet-1',
-          slug: 'cozy-outlet',
-          name: 'Cozy Outlet',
-          logoUrl: null,
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === 'resolve_latest_release')
+      return patchUpdatePlan.target as never;
+    if (command !== 'list_library') return [] as never;
+    return {
+      total: 1,
+      games: [
+        {
+          libraryId: 'library-1',
+          id: 'game-1',
+          slug: 'capyvarias',
+          title: 'Capyvarias',
+          description: 'Cozy colony game',
+          developerName: 'Piebox',
+          bannerUrl: null,
+          iconUrl: null,
+          acquiredAt: '2026-08-12T12:00:00.000Z',
+          outlet: {
+            id: 'outlet-1',
+            slug: 'cozy-outlet',
+            name: 'Cozy Outlet',
+            logoUrl: null,
+          },
+          acquisitionLabel: 'Acquired via Cozy Outlet',
+          acquisitionType: 'OUTLET',
+          status: 'ACTIVE',
+          purchaseMode: 'PLATFORM',
         },
-        acquisitionLabel: 'Acquired via Cozy Outlet',
-        acquisitionType: 'OUTLET',
-        status: 'ACTIVE',
-        purchaseMode: 'PLATFORM',
-      },
-    ],
+      ],
+    } as never;
   });
 
   render(
@@ -112,7 +117,7 @@ it('shows owned games with their acquisition outlet', async () => {
   ).toBeInTheDocument();
   expect(screen.getByText('Acquired via Cozy Outlet')).toBeInTheDocument();
   expect(screen.queryByText('Access confirmed')).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Install' })).toBeEnabled();
+  expect(await screen.findByRole('button', { name: 'Install' })).toBeEnabled();
   expect(screen.getByTitle('Signed in as pedro')).toBeInTheDocument();
   expect(screen.queryByText('pedro@example.com')).not.toBeInTheDocument();
   expect(invoke).toHaveBeenCalledWith('list_library');
@@ -120,6 +125,8 @@ it('shows owned games with their acquisition outlet', async () => {
 
 it('offers repair instead of play when reconciliation finds a missing file', async () => {
   vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === 'resolve_latest_release')
+      return patchUpdatePlan.target as never;
     if (command === 'list_installations') {
       return [
         {
@@ -315,7 +322,8 @@ it('confirms uninstall, exposes pending state, and returns the game to Install',
       await uninstallRequest;
       return { gameSlug: 'capyvarias' } as never;
     }
-    if (command === 'resolve_latest_release') throw new Error('unavailable');
+    if (command === 'resolve_latest_release')
+      return patchUpdatePlan.target as never;
     throw new Error(`Unexpected command: ${command}`);
   });
 
@@ -774,6 +782,8 @@ it('combines accent-insensitive search, installation filters and sorting locally
     acquiredAt: '2026-11-04T11:00:00Z',
   };
   vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === 'resolve_latest_release')
+      return patchUpdatePlan.target as never;
     if (command === 'list_library')
       return { games: [ownedGame, other], total: 2 } as never;
     if (command === 'list_installations') return [installedGame] as never;
@@ -796,6 +806,7 @@ it('combines accent-insensitive search, installation filters and sorting locally
     </MemoryRouter>,
   );
   await screen.findByRole('button', { name: 'Play' });
+  await screen.findByRole('button', { name: 'Install' });
   const titles = () =>
     screen.queryAllByRole('heading', { level: 2 }).map((h) => h.textContent);
   expect(titles()).toEqual(['Órbita', 'Capyvarias']);
@@ -825,4 +836,139 @@ it('combines accent-insensitive search, installation filters and sorting locally
   expect(
     vi.mocked(invoke).mock.calls.filter(([name]) => name === 'list_library'),
   ).toHaveLength(1);
+});
+
+it('blocks installation while checking and after a missing compatible release', async () => {
+  let rejectRelease!: (error: unknown) => void;
+  const pending = new Promise<never>((_, reject) => {
+    rejectRelease = reject;
+  });
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === 'list_library')
+      return { games: [ownedGame], total: 1 } as never;
+    if (command === 'resolve_latest_release') return pending;
+    return [] as never;
+  });
+  render(
+    <MemoryRouter>
+      <InstallationProvider>
+        <LibraryPage
+          user={{
+            id: 'user-1',
+            username: 'player',
+            email: 'player@example.test',
+          }}
+          onAuthenticated={vi.fn()}
+          onSessionExpired={vi.fn()}
+        />
+      </InstallationProvider>
+    </MemoryRouter>,
+  );
+  expect(
+    await screen.findByRole('button', { name: 'Checking release…' }),
+  ).toBeDisabled();
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith('resolve_latest_release', {
+      gameSlug: ownedGame.slug,
+    }),
+  );
+  rejectRelease({ code: 'NO_COMPATIBLE_RELEASE' });
+  const button = await screen.findByRole('button', {
+    name: 'Release unavailable',
+  });
+  expect(button).toBeDisabled();
+  fireEvent.click(button);
+  expect(invoke).not.toHaveBeenCalledWith(
+    'resolve_install_plan',
+    expect.anything(),
+  );
+});
+
+it('shows safe library errors and retries with partial attribution', async () => {
+  let attempts = 0;
+  const expired = vi.fn();
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === 'list_library') {
+      attempts++;
+      if (attempts === 1) throw 'LIBRARY_HTTP_503';
+      if (attempts === 2) throw 'LIBRARY_FORMAT: synthetic detail';
+      return {
+        games: [
+          {
+            ...ownedGame,
+            acquisitionType: 'UNKNOWN',
+            acquisitionLabel: 'Manifold',
+          },
+        ],
+        total: 1,
+        attributionWarning: 'PURCHASES_FORMAT',
+      } as never;
+    }
+    if (command === 'resolve_latest_release')
+      return patchUpdatePlan.target as never;
+    return [] as never;
+  });
+  render(
+    <MemoryRouter>
+      <InstallationProvider>
+        <LibraryPage
+          user={{
+            id: 'user-1',
+            username: 'player',
+            email: 'player@example.test',
+          }}
+          onAuthenticated={vi.fn()}
+          onSessionExpired={expired}
+        />
+      </InstallationProvider>
+    </MemoryRouter>,
+  );
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'LIBRARY_HTTP_503',
+  );
+  expect(invoke).not.toHaveBeenCalledWith(
+    'resolve_latest_release',
+    expect.anything(),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText(/LIBRARY_ERROR/)).toBeInTheDocument();
+  expect(screen.queryByText(/synthetic detail/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByRole('button', { name: 'Install' })).toBeEnabled();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.getByText(/PURCHASES_FORMAT/)).toBeInTheDocument();
+  expect(screen.queryByText('Granted by Manifold')).not.toBeInTheDocument();
+  expect(expired).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalledWith(
+    'resolve_install_plan',
+    expect.anything(),
+  );
+});
+
+it('expires the session when the library rejects authentication', async () => {
+  const expired = vi.fn();
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === 'list_library') throw 'LIBRARY_HTTP_401';
+    return [] as never;
+  });
+  render(
+    <MemoryRouter>
+      <InstallationProvider>
+        <LibraryPage
+          user={{
+            id: 'user-1',
+            username: 'player',
+            email: 'player@example.test',
+          }}
+          onAuthenticated={vi.fn()}
+          onSessionExpired={expired}
+        />
+      </InstallationProvider>
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(expired).toHaveBeenCalledTimes(1));
+  expect(invoke).not.toHaveBeenCalledWith(
+    'resolve_latest_release',
+    expect.anything(),
+  );
 });
