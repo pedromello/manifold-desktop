@@ -34,12 +34,25 @@ export type LibraryGame = {
   acquiredAt: string;
   outlet: LibraryOutlet | null;
   acquisitionLabel: string;
-  acquisitionType?: 'OUTLET' | 'MANIFOLD_STORE' | 'GRANT';
+  acquisitionType?: 'OUTLET' | 'MANIFOLD_STORE' | 'GRANT' | 'UNKNOWN';
   status: 'ACTIVE' | 'ONLY_DISPLAY' | 'INACTIVE' | 'PRIVATE';
   purchaseMode: 'PLATFORM' | 'STEAM_ONLY' | 'UNAVAILABLE';
 };
 
-type LibraryCatalog = { games: LibraryGame[]; total: number };
+type LibraryCatalog = {
+  games: LibraryGame[];
+  total: number;
+  attributionWarning?: string;
+};
+
+function libraryDiagnostic(value: unknown) {
+  return typeof value === 'string' &&
+    /^(LIBRARY|PURCHASES|STORES)_(CLIENT|CONFIG|CONNECTION|FORMAT|NO_USABLE_GAMES|HTTP_[1-5]\d{2})$/.test(
+      value,
+    )
+    ? value
+    : null;
+}
 
 type LibraryPageProps = {
   user: AuthUser | null;
@@ -145,7 +158,8 @@ export function LibraryPage({
   const searchInput = useRef<HTMLInputElement>(null);
   const uninstallTrigger = useRef<HTMLButtonElement>(null);
   const [loading, setLoading] = useState(Boolean(user));
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const warning = libraryDiagnostic(catalog?.attributionWarning);
   const [version, setVersion] = useState(0);
   const [launchingSlug, setLaunchingSlug] = useState<string | null>(null);
   const [launchErrors, setLaunchErrors] = useState<Record<string, boolean>>({});
@@ -197,7 +211,7 @@ export function LibraryPage({
     }
     let active = true;
     setLoading(true);
-    setLoadFailed(false);
+    setLoadError(null);
     invoke<LibraryCatalog>('list_library')
       .then((result) => {
         if (active) setCatalog(result);
@@ -205,8 +219,12 @@ export function LibraryPage({
       .catch((reason: unknown) => {
         if (!active) return;
         const message = typeof reason === 'string' ? reason : '';
-        setLoadFailed(true);
-        if (/session|permission|forbidden|unauthorized/i.test(message)) {
+        setCatalog(null);
+        setLoadError(libraryDiagnostic(reason) ?? 'LIBRARY_ERROR');
+        if (
+          message === 'LIBRARY_HTTP_401' ||
+          /session|permission|forbidden|unauthorized/i.test(message)
+        ) {
           onSessionExpired();
         }
       })
@@ -495,16 +513,23 @@ export function LibraryPage({
           </div>
         </div>
 
+        {warning && (
+          <p className="library-notice" role="status">
+            {t('library.attributionUnavailable')} ({warning})
+          </p>
+        )}
         {loading && !catalog ? (
           <div className="library-grid" aria-hidden="true">
             {[1, 2, 3].map((item) => (
               <div className="library-art skeleton" key={item} />
             ))}
           </div>
-        ) : loadFailed ? (
+        ) : loadError ? (
           <div className="library-state" role="alert">
             <strong>{t('library.loadError')}</strong>
-            <span>{t('library.unavailable')}</span>
+            <span>
+              {t('library.unavailable')} ({loadError})
+            </span>
             <button type="button" onClick={refreshLibrary}>
               {t('common.retry')}
             </button>

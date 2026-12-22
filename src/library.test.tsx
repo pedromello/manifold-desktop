@@ -883,3 +883,92 @@ it('blocks installation while checking and after a missing compatible release', 
     expect.anything(),
   );
 });
+
+it('shows safe library errors and retries with partial attribution', async () => {
+  let attempts = 0;
+  const expired = vi.fn();
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === 'list_library') {
+      attempts++;
+      if (attempts === 1) throw 'LIBRARY_HTTP_503';
+      if (attempts === 2) throw 'LIBRARY_FORMAT: synthetic detail';
+      return {
+        games: [
+          {
+            ...ownedGame,
+            acquisitionType: 'UNKNOWN',
+            acquisitionLabel: 'Manifold',
+          },
+        ],
+        total: 1,
+        attributionWarning: 'PURCHASES_FORMAT',
+      } as never;
+    }
+    if (command === 'resolve_latest_release')
+      return patchUpdatePlan.target as never;
+    return [] as never;
+  });
+  render(
+    <MemoryRouter>
+      <InstallationProvider>
+        <LibraryPage
+          user={{
+            id: 'user-1',
+            username: 'player',
+            email: 'player@example.test',
+          }}
+          onAuthenticated={vi.fn()}
+          onSessionExpired={expired}
+        />
+      </InstallationProvider>
+    </MemoryRouter>,
+  );
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'LIBRARY_HTTP_503',
+  );
+  expect(invoke).not.toHaveBeenCalledWith(
+    'resolve_latest_release',
+    expect.anything(),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText(/LIBRARY_ERROR/)).toBeInTheDocument();
+  expect(screen.queryByText(/synthetic detail/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByRole('button', { name: 'Install' })).toBeEnabled();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.getByText(/PURCHASES_FORMAT/)).toBeInTheDocument();
+  expect(screen.queryByText('Granted by Manifold')).not.toBeInTheDocument();
+  expect(expired).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalledWith(
+    'resolve_install_plan',
+    expect.anything(),
+  );
+});
+
+it('expires the session when the library rejects authentication', async () => {
+  const expired = vi.fn();
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === 'list_library') throw 'LIBRARY_HTTP_401';
+    return [] as never;
+  });
+  render(
+    <MemoryRouter>
+      <InstallationProvider>
+        <LibraryPage
+          user={{
+            id: 'user-1',
+            username: 'player',
+            email: 'player@example.test',
+          }}
+          onAuthenticated={vi.fn()}
+          onSessionExpired={expired}
+        />
+      </InstallationProvider>
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(expired).toHaveBeenCalledTimes(1));
+  expect(invoke).not.toHaveBeenCalledWith(
+    'resolve_latest_release',
+    expect.anything(),
+  );
+});

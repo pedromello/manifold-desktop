@@ -312,7 +312,7 @@ struct LibraryApiResponse {
 struct LibraryApiItem {
     id: String,
     acquired_at: String,
-    game: LibraryApiGame,
+    game: Option<LibraryApiGame>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -325,7 +325,7 @@ struct LibraryApiGame {
     status: Option<String>,
     purchase_mode: Option<String>,
     #[serde(default)]
-    media: GamesApiMedia,
+    media: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -361,6 +361,8 @@ struct OutletApi {
 struct LibraryCatalog {
     games: Vec<LibraryGame>,
     total: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attribution_warning: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -823,35 +825,86 @@ async fn logout(state: tauri::State<'_, ApiState>) -> Result<(), String> {
 
 #[tauri::command]
 async fn list_library(state: tauri::State<'_, ApiState>) -> Result<LibraryCatalog, String> {
-    let client = state.client()?;
-    let library_url = format!("library?limit={LIBRARY_PAGE_SIZE}");
-    let purchases_url = format!("user/purchases?limit={LIBRARY_PAGE_SIZE}");
-    let stores_url = format!("public/stores?limit={LIBRARY_PAGE_SIZE}");
+    let client = state.client().map_err(|_| "LIBRARY_CLIENT")?;
+    let base = configured_base().map_err(|_| "LIBRARY_CONFIG")?;
+    load_library(&client, &base).await
+}
 
-    let library: LibraryApiResponse =
-        api_json(send(&client, client.get(api_url(&library_url)?)).await?).await?;
-    let purchases: PurchasesApiResponse =
-        api_json(send(&client, client.get(api_url(&purchases_url)?)).await?).await?;
-    let stores: StoresApiResponse =
-        api_json(send(&client, client.get(api_url(&stores_url)?)).await?).await?;
+// Keep response bodies, request URLs and account details out of IPC errors.
+async fn library_page<T: DeserializeOwned>(
+    client: &Client,
+    base: &url::Url,
+    route: &str,
+) -> Result<T, String> {
+    let mut url = base.join(route).map_err(|_| "CONFIG")?;
+    url.query_pairs_mut()
+        .append_pair("limit", &LIBRARY_PAGE_SIZE.to_string());
+    let response = send(client, client.get(url))
+        .await
+        .map_err(|_| "CONNECTION")?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP_{}", response.status().as_u16()));
+    }
+    response.json().await.map_err(|_| "FORMAT".into())
+}
 
-    let store_by_id: HashMap<String, OutletApi> = stores
-        .stores
-        .into_iter()
-        .map(|store| (store.id.clone(), store))
-        .collect();
+async fn load_library(client: &Client, base: &url::Url) -> Result<LibraryCatalog, String> {
+    let library: LibraryApiResponse = library_page(client, base, "library")
+        .await
+        .map_err(|code| format!("LIBRARY_{code}"))?;
+    if library.games.is_empty() {
+        return Ok(LibraryCatalog {
+            games: Vec::new(),
+            total: 0,
+            attribution_warning: None,
+        });
+    }
+    // A library row can outlive its game. Never turn an unresolved row into an
+    // install target or report a non-empty, entirely unresolved page as empty.
+    if library.games.iter().all(|item| item.game.is_none()) {
+        return Err("LIBRARY_NO_USABLE_GAMES".into());
+    }
+
+    // Only the library grants access. Purchases and public stores supply labels.
+    let purchases = library_page::<PurchasesApiResponse>(client, base, "user/purchases").await;
+    let history_available = purchases.is_ok();
+    let mut attribution_warning = purchases
+        .as_ref()
+        .err()
+        .map(|code| format!("PURCHASES_{code}"));
     let mut purchase_by_game = HashMap::new();
-    for purchase in purchases.purchases {
-        purchase_by_game
-            .entry(purchase.game_id.clone())
-            .or_insert(purchase);
+    if let Ok(history) = purchases {
+        for purchase in history.purchases {
+            purchase_by_game
+                .entry(purchase.game_id.clone())
+                .or_insert(purchase);
+        }
+    }
+
+    let needs_stores = purchase_by_game.values().any(|purchase| {
+        purchase.store_id.is_some()
+            && (purchase.store_name.is_none()
+                || purchase.store_slug.is_none()
+                || purchase.store_logo_url.is_none())
+    });
+    let mut store_by_id = HashMap::new();
+    if needs_stores {
+        match library_page::<StoresApiResponse>(client, base, "public/stores").await {
+            Ok(page) => {
+                for store in page.stores {
+                    store_by_id.insert(store.id.clone(), store);
+                }
+            }
+            Err(code) => attribution_warning = Some(format!("STORES_{code}")),
+        }
     }
 
     let games = library
         .games
         .into_iter()
-        .map(|item| {
-            let purchase = purchase_by_game.get(&item.game.id);
+        .filter_map(|item| {
+            let game = item.game?;
+            let purchase = purchase_by_game.get(&game.id);
             let outlet = purchase.and_then(|purchase| {
                 let id = purchase.store_id.clone()?;
                 let fallback = store_by_id.get(&id);
@@ -875,39 +928,51 @@ async fn list_library(state: tauri::State<'_, ApiState>) -> Result<LibraryCatalo
             let acquisition_label = match (purchase, outlet.as_ref()) {
                 (_, Some(outlet)) => format!("Acquired via {}", outlet.name),
                 (Some(_), None) => "Acquired via Manifold Store".into(),
+                (None, None) if !history_available => "Manifold".into(),
                 (None, None) => "Granted by Manifold".into(),
             };
             let acquisition_type = match (purchase, outlet.as_ref()) {
                 (_, Some(_)) => "OUTLET",
                 (Some(_), None) => "MANIFOLD_STORE",
+                (None, None) if !history_available => "UNKNOWN",
                 (None, None) => "GRANT",
             }
             .to_string();
-            LibraryGame {
+            let status = match game.status.as_deref() {
+                Some("ACTIVE") => "ACTIVE",
+                Some("ONLY_DISPLAY") => "ONLY_DISPLAY",
+                Some("PRIVATE") => "PRIVATE",
+                _ => "INACTIVE",
+            };
+            let purchase_mode = match game.purchase_mode.as_deref() {
+                Some("PLATFORM") if status == "ACTIVE" => "PLATFORM",
+                Some("STEAM_ONLY") => "STEAM_ONLY",
+                _ => "UNAVAILABLE",
+            };
+            let artwork = |key: &str| game.media.get(key)?.as_str().map(str::to_owned);
+            Some(LibraryGame {
                 library_id: item.id,
-                id: item.game.id,
-                slug: item.game.slug,
-                title: item.game.title,
-                description: item.game.description,
-                developer_name: item.game.developer_name,
-                banner_url: item.game.media.banner,
-                icon_url: item.game.media.icon,
+                id: game.id,
+                slug: game.slug,
+                title: game.title,
+                description: game.description,
+                developer_name: game.developer_name,
+                banner_url: artwork("banner"),
+                icon_url: artwork("icon"),
                 acquired_at: purchase
                     .map(|p| p.created_at.clone())
                     .unwrap_or(item.acquired_at),
                 outlet,
                 acquisition_label,
                 acquisition_type,
-                status: normalized_game_status(item.game.status.as_deref()),
-                purchase_mode: normalized_purchase_mode(
-                    item.game.purchase_mode.as_deref(),
-                    &normalized_game_status(item.game.status.as_deref()),
-                ),
-            }
+                status: status.into(),
+                purchase_mode: purchase_mode.into(),
+            })
         })
         .collect::<Vec<_>>();
 
     Ok(LibraryCatalog {
+        attribution_warning,
         total: games.len(),
         games,
     })
@@ -1292,6 +1357,9 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running Manifold Desktop");
 }
+
+#[cfg(test)]
+mod library_tests;
 
 #[cfg(test)]
 mod tests {

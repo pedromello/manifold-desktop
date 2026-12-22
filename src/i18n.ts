@@ -291,6 +291,8 @@ const resources = {
         noMatches: 'Nenhum jogo com esses filtros.',
         loading: 'Carregando sua biblioteca',
         loadError: 'Não foi possível carregar sua biblioteca',
+        attributionUnavailable:
+          'A origem de algumas aquisições pode estar incompleta.',
         unavailable: 'Sua biblioteca está temporariamente indisponível.',
         emptyTitle: 'Sua biblioteca está pronta para o primeiro jogo.',
         emptyText: 'Os jogos que você adquirir na Manifold aparecerão aqui.',
@@ -720,6 +722,7 @@ const resources = {
         noMatches: 'No games match these filters.',
         loading: 'Loading your library',
         loadError: 'Couldn’t load your library',
+        attributionUnavailable: 'Some acquisition details may be incomplete.',
         unavailable: 'Your library is temporarily unavailable.',
         emptyTitle: 'Your library is ready for its first game.',
         emptyText: 'Games you get on Manifold will appear here.',
