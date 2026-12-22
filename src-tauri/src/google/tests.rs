@@ -83,8 +83,25 @@ async fn cancellation_releases_the_attempt_and_blocks_concurrent_login() {
     assert_eq!(retry.unwrap_err(), "network");
 }
 
+#[tokio::test(start_paused = true)]
+async fn browser_timeout_clears_the_attempt_and_allows_retry() {
+    let state = test_state();
+    let (_server, base) = listener().await;
+    let start = tokio::time::Instant::now();
+    let result = login(&state, &base, |_| Ok(()), |_| panic!()).await;
+    assert_eq!(result.unwrap_err(), "expired");
+    assert_eq!(start.elapsed().as_secs(), 300);
+    assert!(state.google_attempt.lock().unwrap().is_none());
+    let retry = login(&state, &base, |_| Err("network"), |_| panic!()).await;
+    assert_eq!(retry.unwrap_err(), "network");
+}
+
 // Synthetic HTTP peer. Tests never open a browser, contact the site or use the OS vault.
-async fn request(server: &TcpListener, route: &str, signed_in: bool) -> (TcpStream, Vec<u8>) {
+async fn request(
+    server: &TcpListener,
+    route: &str,
+    expected_cookie: Option<&str>,
+) -> (TcpStream, Vec<u8>) {
     let (socket, _) = server.accept().await.unwrap();
     let mut reader = BufReader::new(socket);
     let mut line = String::new();
@@ -105,7 +122,7 @@ async fn request(server: &TcpListener, route: &str, signed_in: bool) -> (TcpStre
             _ => {}
         }
     }
-    assert_eq!(cookie.as_deref(), signed_in.then_some("session_id=test"));
+    assert_eq!(cookie.as_deref(), expected_cookie);
     let mut body = vec![0; size];
     reader.read_exact(&mut body).await.unwrap();
     (reader.into_inner(), body)
@@ -122,24 +139,35 @@ async fn browser(url: url::Url, server: &TcpListener, outcome: &str) {
     assert_eq!(url.path(), "/desktop/google");
     let query: HashMap<_, _> = url.query_pairs().collect();
     assert_eq!(query.len(), 3);
-    let state = &query["state"];
+    let state: &str = &query["state"];
     let port: u16 = query["port"].parse().unwrap();
     assert!(port >= 1024);
     let decoded = URL_SAFE_NO_PAD.decode(state.as_bytes()).unwrap();
     assert_eq!(decoded.len(), 32);
     let code = nonce().unwrap();
-    let target = format!("http://127.0.0.1:{port}/callback?state={state}&code={code}");
+    let result = if outcome == "denied" {
+        "error=access_denied".to_string()
+    } else {
+        format!("code={code}")
+    };
+    let target = format!("http://127.0.0.1:{port}/callback?state={state}&{result}");
     drop(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
     let client = Client::builder().no_proxy().build().unwrap();
     let response = client.get(&target).send().await.unwrap();
     assert_eq!(response.headers()["cache-control"], "no-store");
-    assert!(!response.text().await.unwrap().contains(&code));
+    assert_eq!(response.headers()["referrer-policy"], "no-referrer");
+    let message = response.text().await.unwrap();
+    assert!(!message.contains(&code));
+    assert!(!message.contains(state));
+    if outcome == "denied" {
+        return;
+    }
 
     let route = "POST /api/v1/sessions/google/desktop";
-    let (socket, body) = request(server, route, false).await;
+    let (socket, body) = request(server, route, None).await;
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(payload.as_object().unwrap().len(), 3);
-    assert_eq!(payload["state"].as_str(), Some(state.as_ref()));
+    assert_eq!(payload["state"].as_str(), Some(state));
     assert_eq!(payload["code"], code);
     let verifier = payload["verifier"].as_str().unwrap();
     assert_eq!(URL_SAFE_NO_PAD.decode(verifier).unwrap().len(), 32);
@@ -155,15 +183,21 @@ async fn browser(url: url::Url, server: &TcpListener, outcome: &str) {
         respond(socket, "401 Unauthorized", "", json!({})).await;
         return;
     }
-    let cookie = "Set-Cookie: session_id=test; HttpOnly; Path=/\r\n";
-    let token = if outcome == "cookie" { "other" } else { "test" };
-    let session = json!({"token":token,"user_id":"one"});
-    respond(socket, "201 Created", cookie, session).await;
+    let (id, token) = if outcome == "second" {
+        ("two", "next")
+    } else {
+        ("one", "test")
+    };
+    let cookie = format!("session_id={token}");
+    let headers = format!("Set-Cookie: {cookie}; HttpOnly; Path=/\r\n");
+    let token = if outcome == "cookie" { "other" } else { token };
+    let session = json!({"token":token,"user_id":id});
+    respond(socket, "201 Created", &headers, session).await;
     if outcome == "cookie" {
         return;
     }
-    let (socket, _) = request(server, "GET /api/v1/user", true).await;
-    let id = if outcome == "identity" { "two" } else { "one" };
+    let (socket, _) = request(server, "GET /api/v1/user", Some(&cookie)).await;
+    let id = if outcome == "identity" { "two" } else { id };
     let account = json!({"id":id,"username":"demo","email":"demo@example.test"});
     respond(socket, "200 OK", "", account).await;
 }
@@ -203,7 +237,8 @@ async fn exchanges_only_bound_returns_and_detaches_even_if_revocation_fails() {
                 Ok(())
             });
             let revoke = async {
-                let (socket, _) = request(&server, "DELETE /api/v1/sessions", true).await;
+                let (socket, _) =
+                    request(&server, "DELETE /api/v1/sessions", Some("session_id=test")).await;
                 drop(socket);
             };
             let pair = async { tokio::join!(logout, revoke) };
@@ -216,11 +251,58 @@ async fn exchanges_only_bound_returns_and_detaches_even_if_revocation_fails() {
         let client = state.client().unwrap();
         let probe = client.get(base.join("user").unwrap()).send();
         let anonymous = async {
-            let (socket, _) = request(&server, "GET /api/v1/user", false).await;
+            let (socket, _) = request(&server, "GET /api/v1/user", None).await;
             respond(socket, "401 Unauthorized", "", json!({})).await;
         };
         let pair = async { tokio::join!(probe, anonymous) };
         let (result, ()) = timeout(Duration::from_secs(5), pair).await.unwrap();
         assert_eq!(result.unwrap().status(), StatusCode::UNAUTHORIZED);
     }
+}
+
+#[tokio::test]
+async fn browser_denial_and_account_switch_do_not_reuse_a_session() {
+    let state = test_state();
+    let (server, base) = listener().await;
+    let flow = async {
+        for (outcome, id, token) in [
+            ("denied", "", ""),
+            ("success", "one", "test"),
+            ("second", "two", "next"),
+        ] {
+            let (send, opened) = oneshot::channel();
+            let mut saved = None;
+            let open = |url: &url::Url| {
+                send.send(url.clone()).unwrap();
+                Ok(())
+            };
+            let save = |value: &str| {
+                saved = Some(value.to_owned());
+                Ok(())
+            };
+            let native = login(&state, &base, open, save);
+            let site = async { browser(opened.await.unwrap(), &server, outcome).await };
+            let (result, ()) = tokio::join!(native, site);
+            if outcome == "denied" {
+                assert_eq!(result.unwrap_err(), "cancelled");
+                assert!(saved.is_none());
+                continue;
+            }
+            assert_eq!(result.unwrap().id, id);
+            assert_eq!(saved.as_deref(), Some(token));
+
+            let revoke = async {
+                let cookie = format!("session_id={token}");
+                let (socket, _) = request(&server, "DELETE /api/v1/sessions", Some(&cookie)).await;
+                respond(socket, "200 OK", "", json!({})).await;
+            };
+            let logout = end_session(&state, base.join("sessions").unwrap(), || {
+                saved = None;
+                Ok(())
+            });
+            tokio::join!(logout, revoke).0.unwrap();
+            assert!(saved.is_none());
+        }
+    };
+    timeout(Duration::from_secs(15), flow).await.unwrap();
 }

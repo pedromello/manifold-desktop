@@ -33,6 +33,7 @@ zip = { version = "=2.4.2", default-features = false, features = ["deflate"] }
 fs2 = "=0.4.3"
 
 [dev-dependencies]
+tokio = { version = "=1.48.0", features = ["test-util"] }
 tempfile = "=3.23.0"
 
 [profile.release]
